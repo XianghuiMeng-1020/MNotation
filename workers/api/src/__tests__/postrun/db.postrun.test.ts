@@ -49,3 +49,35 @@ describe.skipIf(!STATE)("database-level provenance protection (run against the s
     }
   });
 });
+
+describe.skipIf(!STATE)("0016 protections and deletion tombstones", () => {
+  it("H1 rows of an AI-exposed participant cannot be updated or deleted", () => {
+    const e = rows("SELECT project_id, user_id FROM ai_exposures LIMIT 1")[0];
+    expect(e).toBeTruthy();
+    for (const sql of [
+      `UPDATE manual_labels SET label='ZZZ' WHERE project_id='${e.project_id}' AND user_id='${e.user_id}'`,
+      `DELETE FROM manual_labels WHERE project_id='${e.project_id}' AND user_id='${e.user_id}'`,
+      `UPDATE ai_exposures SET first_exposed_at='1970' WHERE project_id='${e.project_id}'`,
+      `DELETE FROM ai_exposures WHERE project_id='${e.project_id}'`
+    ]) {
+      const r = d1(sql);
+      expect(r.ok, sql).toBe(false);
+      expect(r.out).toContain("PROVENANCE_VIOLATION");
+    }
+  });
+  it("re-annotations are immutable", () => {
+    const r = rows("SELECT project_id FROM reannotations LIMIT 1")[0];
+    if (!r) return; // only present when the ED-AL integration tests ran
+    expect(d1(`UPDATE reannotations SET label='ZZZ' WHERE project_id='${r.project_id}'`).ok).toBe(false);
+    expect(d1(`DELETE FROM reannotations WHERE project_id='${r.project_id}'`).ok).toBe(false);
+  });
+  it("authorized deletions left content-free tombstones", () => {
+    const t = rows("SELECT * FROM project_deletions");
+    expect(t.length).toBeGreaterThan(0);
+    expect(Object.keys(t[0]).sort()).toEqual(["bulk_batch_count", "deleted_at", "deleted_by_user_id", "h1_count", "h2_count", "project_id", "proposal_count", "provenance_schema", "reannotation_count"]);
+    expect(t.some((x) => x.h2_count >= 1)).toBe(true);
+  });
+  it("orphan check also covers the 0016 tables", () => {
+    for (const tb of ["ai_exposures", "al_selections", "reannotations"]) expect(rows(`SELECT COUNT(*) n FROM ${tb} WHERE project_id NOT IN (SELECT project_id FROM projects)`)[0].n, tb).toBe(0);
+  });
+});

@@ -11,7 +11,7 @@ export async function createProject(env: Env, input: any, ownerId: string) {
   const now = nowIso();
   await env.DB.batch([
     env.DB.prepare(
-      "INSERT INTO projects(project_id,name,description,owner_id,data_type,granularity,sampling_method,coding_method,settings_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
+      "INSERT INTO projects(project_id,name,description,owner_id,data_type,granularity,sampling_method,coding_method,settings_json,created_at,updated_at,provenance_schema) VALUES(?,?,?,?,?,?,?,?,?,?,?,1)"
     ).bind(
       projectId,
       input.name ?? "Untitled Project",

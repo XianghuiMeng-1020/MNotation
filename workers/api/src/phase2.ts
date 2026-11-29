@@ -94,6 +94,11 @@ function publicProposal(p: any, s: Phase2Settings) {
   };
 }
 
+/** Record (append-only) the first time a participant is shown AI output in this project. */
+export async function recordExposure(env: Env, projectId: string, userId: string, itemId: string | null) {
+  await env.DB.prepare("INSERT OR IGNORE INTO ai_exposures(project_id,user_id,first_exposed_at,first_item_id) VALUES(?,?,?,?)").bind(projectId, userId, nowIso(), itemId).run();
+}
+
 export function registerPhase2Routes(app: Hono<{ Bindings: Env }>, deps: Phase2Deps) {
   const base = "/api/projects/:id/phase2";
   const roleOf = (c: Context<{ Bindings: Env }>, projectId: string) => deps.getMemberRole(c.env, projectId, getUser(c).userId);
@@ -238,13 +243,14 @@ export function registerPhase2Routes(app: Hono<{ Bindings: Env }>, deps: Phase2D
       const existing = await c.env.DB.prepare(
         "SELECT * FROM ai_proposals WHERE project_id=? AND item_id=? AND prompt_condition=? AND prompt_sha256=? AND status='valid' AND ((provider='mock-deterministic')=?) ORDER BY created_at DESC, rowid DESC LIMIT 1"
       ).bind(projectId, body.item_id, condition, ctx.sha, isMock ? 1 : 0).first<any>();
-      if (existing) return json(c, { proposal: publicProposal(existing, settings), reused: true });
+      if (existing) { await recordExposure(c.env, projectId, user.userId, body.item_id); return json(c, { proposal: publicProposal(existing, settings), reused: true }); }
     }
     if (condition === "custom") {
       const q = await deps.consumeCustomPromptQuota(c.env, projectId, body.item_id);
       if (q === null) return json(c, { error: "custom_limit_exceeded", message: "The custom-prompt limit for this unit has been reached." }, 429);
     }
     const r = await generate(c, projectId, body.item_id, condition, customText, settings);
+    if (r.status === 200) await recordExposure(c.env, projectId, user.userId, body.item_id);
     return json(c, r.body, r.status);
   });
 
@@ -298,6 +304,8 @@ export function registerPhase2Routes(app: Hono<{ Bindings: Env }>, deps: Phase2D
       proposal: publicProposal(props.get(r.proposal_id), settings),
       decision: r.decision_id ? { decision_id: r.decision_id, final_label: r.final_label, interaction_type: r.interaction_type, proposal_id: r.decided_proposal_id, prompt_condition: r.decided_condition } : null
     }));
+    const shown = units.find((u) => u.proposal);
+    if (shown) await recordExposure(c.env, projectId, user.userId, shown.item_id);
     return json(c, { condition, units, pending: units.filter((u) => !u.decision).length });
   });
 
@@ -361,7 +369,11 @@ export function registerPhase2Routes(app: Hono<{ Bindings: Env }>, deps: Phase2D
     } catch (e) {
       const existing = await c.env.DB.prepare("SELECT * FROM h2_decisions WHERE project_id=? AND user_id=? AND item_id=?").bind(projectId, user.userId, b.item_id).first<any>();
       if (existing) {
-        if (crid && existing.client_request_id === crid) return json(c, { ok: true, idempotent: true, decision: publicDecision(existing) });
+        if (crid && existing.client_request_id === crid) {
+          const same = existing.proposal_id === prop.proposal_id && existing.interaction_type === b.action && existing.final_label === finalLabel;
+          if (!same) return json(c, { error: "idempotency_conflict", message: "This request id was already used for a different decision. Nothing was changed.", decision: publicDecision(existing) }, 409);
+          return json(c, { ok: true, idempotent: true, decision: publicDecision(existing) });
+        }
         return json(c, { error: "already_decided", message: "You have already submitted a final decision for this unit; it cannot be changed.", decision: publicDecision(existing) }, 409);
       }
       console.error("h2 insert failed", e);
@@ -370,6 +382,11 @@ export function registerPhase2Routes(app: Hono<{ Bindings: Env }>, deps: Phase2D
     return json(c, { ok: true, idempotent: false, decision: publicDecision(await c.env.DB.prepare("SELECT * FROM h2_decisions WHERE decision_id=?").bind(decisionId).first<any>()) });
   });
 
+  /**
+   * Accept All. The client sends EXACTLY what it displayed: items=[{item_id, proposal_id}, ...].
+   * The server accepts those proposals (not "the latest ones") and only if every single one is still valid:
+   * any stale, foreign, duplicate, already-decided, invalid or wrong-condition entry rejects the whole batch (nothing written).
+   */
   app.post(`${base}/accept-all`, async (c) => {
     const projectId = c.req.param("id");
     const user = getUser(c);
@@ -377,55 +394,68 @@ export function registerPhase2Routes(app: Hono<{ Bindings: Env }>, deps: Phase2D
     if ("error" in pre) return pre.error;
     const b = (await c.req.json<any>().catch(() => null)) ?? {};
     if (!isCondition(b.prompt_condition)) return json(c, { error: "invalid_condition" }, 400);
-    if (!Number.isInteger(b.expected_count) || b.expected_count < 1) return json(c, { error: "missing_field", field: "expected_count", message: "Send the number of units you were shown (expected_count) so a stale screen cannot accept more than you saw." }, 400);
+    if (!Array.isArray(b.items) || b.items.length < 1) return json(c, { error: "missing_field", field: "items", message: "Send the list of {item_id, proposal_id} you were shown so a stale screen cannot accept anything you did not see." }, 400);
+    if (b.items.length > MAX_BULK) return json(c, { error: "too_many_units", message: `Accept All handles at most ${MAX_BULK} units at a time.` }, 400);
+    if (b.expected_count !== undefined && b.expected_count !== b.items.length) return json(c, { error: "count_mismatch", message: `expected_count (${b.expected_count}) does not match the ${b.items.length} item(s) sent.`, eligible: b.items.length }, 409);
+    const items: Array<{ item_id: string; proposal_id: string }> = [];
+    const seen = new Set<string>();
+    for (const it of b.items) {
+      if (!it || typeof it.item_id !== "string" || typeof it.proposal_id !== "string") return json(c, { error: "invalid_field", field: "items", message: "Every entry needs item_id and proposal_id." }, 400);
+      if (seen.has(it.item_id)) return json(c, { error: "duplicate_item", message: `Unit ${it.item_id} appears more than once.`, item_id: it.item_id }, 400);
+      seen.add(it.item_id);
+      items.push({ item_id: it.item_id, proposal_id: it.proposal_id });
+    }
     const crid = typeof b.client_request_id === "string" && b.client_request_id.length <= 100 ? b.client_request_id : null;
+    const fingerprint = await sha256Hex(b.prompt_condition + "\n" + items.map((i) => `${i.item_id}=${i.proposal_id}`).sort().join("\n"));
     if (crid) {
       const prior = await c.env.DB.prepare("SELECT * FROM bulk_accept_batches WHERE project_id=? AND user_id=? AND client_request_id=?").bind(projectId, user.userId, crid).first<any>();
-      if (prior) return json(c, { ok: true, idempotent: true, batch_id: prior.batch_id, accepted: prior.item_count, item_ids: parseJsonSafe(prior.item_ids_json, []) });
-    }
-    const requested: string[] | null = Array.isArray(b.item_ids) ? b.item_ids.map(String) : null;
-    if (requested && requested.length > MAX_BULK) return json(c, { error: "too_many_units", message: `Accept All handles at most ${MAX_BULK} units at a time.` }, 400);
-    // Eligible = caller has H1, no H2 yet, and a valid proposal for this condition exists.
-    const rows = await c.env.DB.prepare(
-      `SELECT ml.item_id, ml.label AS h1_label,
-              (SELECT p.proposal_id FROM ai_proposals p WHERE p.project_id=ml.project_id AND p.item_id=ml.item_id AND p.prompt_condition=? AND p.status='valid' ORDER BY p.created_at DESC, p.rowid DESC LIMIT 1) AS proposal_id
-       FROM manual_labels ml JOIN data_items di ON di.project_id=ml.project_id AND di.item_id=ml.item_id
-       WHERE ml.project_id=? AND ml.user_id=? AND ml.phase='normal'
-         AND NOT EXISTS (SELECT 1 FROM h2_decisions d WHERE d.project_id=ml.project_id AND d.user_id=ml.user_id AND d.item_id=ml.item_id)
-       ORDER BY di.ordering`
-    ).bind(b.prompt_condition, projectId, user.userId).all<any>();
-    let eligible = (rows.results ?? []).filter((r: any) => r.proposal_id);
-    if (requested) {
-      const want = new Set(requested);
-      eligible = eligible.filter((r: any) => want.has(r.item_id));
-    }
-    if (eligible.length !== b.expected_count) {
-      return json(c, { error: "count_mismatch", message: `You expected to accept ${b.expected_count} unit(s) but ${eligible.length} are currently eligible. Reload the list and review again.`, eligible: eligible.length }, 409);
+      if (prior) {
+        const priorItems: string[] = parseJsonSafe(prior.item_ids_json, []);
+        const priorProps: string[] = parseJsonSafe(prior.proposal_ids_json, []);
+        const priorFp = await sha256Hex(prior.prompt_condition + "\n" + priorItems.map((id, i) => `${id}=${priorProps[i]}`).sort().join("\n"));
+        if (priorFp !== fingerprint) return json(c, { error: "idempotency_conflict", message: "This request id was already used for a different batch. Nothing was changed.", batch_id: prior.batch_id }, 409);
+        return json(c, { ok: true, idempotent: true, batch_id: prior.batch_id, accepted: prior.item_count, item_ids: priorItems });
+      }
     }
     const labelsOk = await allowedLabels(c.env, projectId);
-    const props = new Map<string, any>();
-    for (const r of eligible) props.set(r.proposal_id, await c.env.DB.prepare("SELECT proposal_id, proposed_label, prompt_condition FROM ai_proposals WHERE proposal_id=?").bind(r.proposal_id).first<any>());
-    for (const p of props.values()) if (!labelsOk.has(p.proposed_label)) return json(c, { error: "invalid_label", message: "A proposal uses a label that is no longer in the codebook; review those units individually." }, 409);
+    const checked: Array<{ item_id: string; proposal_id: string; h1_label: string; proposed_label: string; prompt_condition: string }> = [];
+    const problems: Array<{ item_id: string; reason: string }> = [];
+    for (const it of items) {
+      const [h1, dec, prop] = await Promise.all([
+        c.env.DB.prepare("SELECT label FROM manual_labels WHERE project_id=? AND user_id=? AND item_id=? AND phase='normal'").bind(projectId, user.userId, it.item_id).first<any>(),
+        c.env.DB.prepare("SELECT 1 AS x FROM h2_decisions WHERE project_id=? AND user_id=? AND item_id=?").bind(projectId, user.userId, it.item_id).first<any>(),
+        c.env.DB.prepare("SELECT proposal_id, item_id, status, proposed_label, prompt_condition FROM ai_proposals WHERE proposal_id=? AND project_id=?").bind(it.proposal_id, projectId).first<any>()
+      ]);
+      if (!h1) problems.push({ item_id: it.item_id, reason: "h1_required" });
+      else if (dec) problems.push({ item_id: it.item_id, reason: "already_decided" });
+      else if (!prop || prop.item_id !== it.item_id) problems.push({ item_id: it.item_id, reason: "proposal_not_found" });
+      else if (prop.status !== "valid") problems.push({ item_id: it.item_id, reason: "proposal_invalid" });
+      else if (prop.prompt_condition !== b.prompt_condition) problems.push({ item_id: it.item_id, reason: "condition_mismatch" });
+      else if (!labelsOk.has(prop.proposed_label)) problems.push({ item_id: it.item_id, reason: "label_not_in_codebook" });
+      else checked.push({ item_id: it.item_id, proposal_id: it.proposal_id, h1_label: h1.label, proposed_label: prop.proposed_label, prompt_condition: prop.prompt_condition });
+    }
+    if (problems.length) {
+      return json(c, { error: "batch_rejected", message: `Nothing was accepted: ${problems.length} of ${items.length} unit(s) cannot be accepted as shown. Reload the list and review again.`, problems: problems.slice(0, 50), problem_count: problems.length }, 409);
+    }
     const batchId = uid("batch_");
     const now = nowIso();
     const stmts: D1PreparedStatement[] = [
       c.env.DB.prepare("INSERT INTO bulk_accept_batches(batch_id,project_id,user_id,prompt_condition,item_count,item_ids_json,proposal_ids_json,client_request_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)")
-        .bind(batchId, projectId, user.userId, b.prompt_condition, eligible.length, JSON.stringify(eligible.map((r: any) => r.item_id)), JSON.stringify(eligible.map((r: any) => r.proposal_id)), crid, now)
+        .bind(batchId, projectId, user.userId, b.prompt_condition, checked.length, JSON.stringify(checked.map((r) => r.item_id)), JSON.stringify(checked.map((r) => r.proposal_id)), crid, now)
     ];
-    for (const r of eligible) {
-      const p = props.get(r.proposal_id);
+    for (const r of checked) {
       stmts.push(c.env.DB.prepare(
         "INSERT INTO h2_decisions(decision_id,project_id,user_id,item_id,proposal_id,prompt_condition,h1_label,proposed_label,final_label,interaction_type,bulk_batch_id,active_ms,human_explanation,human_confidence,client_request_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
-      ).bind(uid("h2_"), projectId, user.userId, r.item_id, r.proposal_id, p.prompt_condition, r.h1_label, p.proposed_label, p.proposed_label, "bulk_accept", batchId, null, null, null, null, now));
+      ).bind(uid("h2_"), projectId, user.userId, r.item_id, r.proposal_id, r.prompt_condition, r.h1_label, r.proposed_label, r.proposed_label, "bulk_accept", batchId, null, null, null, null, now));
     }
     try {
-      await c.env.DB.batch(stmts); // single atomic batch: all units or none
+      await c.env.DB.batch(stmts); // one atomic batch: all units or none
     } catch (e) {
       console.error("accept-all failed", e);
       return json(c, { error: "conflict_retry", message: "Another change happened at the same time, so nothing was accepted. Reload and try again." }, 409);
     }
-    await deps.appendAudit(c.env, projectId, user.userId, "phase2.accept_all", "batch", batchId, { count: eligible.length, prompt_condition: b.prompt_condition });
-    return json(c, { ok: true, idempotent: false, batch_id: batchId, accepted: eligible.length, item_ids: eligible.map((r: any) => r.item_id) });
+    await deps.appendAudit(c.env, projectId, user.userId, "phase2.accept_all", "batch", batchId, { count: checked.length, prompt_condition: b.prompt_condition });
+    return json(c, { ok: true, idempotent: false, batch_id: batchId, accepted: checked.length, item_ids: checked.map((r) => r.item_id) });
   });
 
   // ---------- manager: dashboard & provenance export ----------
@@ -444,12 +474,27 @@ export function registerPhase2Routes(app: Hono<{ Bindings: Env }>, deps: Phase2D
     const includeText = c.req.query("include_text") === "1";
     const identify = c.req.query("identify") === "1";
     if (!["csv", "jsonl", "json"].includes(format)) return json(c, { error: "unsupported_export_format", message: "format must be csv, jsonl or json." }, 400);
-    if (!["units", "proposals"].includes(table)) return json(c, { error: "invalid_table", message: "table must be units or proposals." }, 400);
+    if (!["units", "proposals", "legacy", "reannotations"].includes(table)) return json(c, { error: "invalid_table", message: "table must be units, proposals, legacy or reannotations." }, 400);
     let records: Array<Record<string, unknown>>;
     if (table === "units") {
       const rows = await loadProvenanceRows(c.env, projectId);
       const pm = await pseudonymMap(projectId, rows);
-      records = rows.map((r) => provenanceRecord(r, pm, includeText, identify));
+      const openedAt = await cfgGet(c.env, projectId, "phase2_opened_at");
+      records = rows.map((r) => provenanceRecord(r, pm, includeText, identify, openedAt));
+    } else if (table === "legacy") {
+      // Records created before provenance tracking, passed through unchanged. Nothing is inferred: whether a human
+      // saw the AI label first, accepted it, or later changed it is UNKNOWN for these rows.
+      const rs = await c.env.DB.prepare("SELECT item_id, phase, mode, predicted_label, accepted_label, model, created_at FROM llm_labels WHERE project_id=? ORDER BY created_at, item_id, mode").bind(projectId).all<any>();
+      records = (rs.results ?? []).map((l: any) => ({ ...l, record_origin: "legacy_pre_provenance", interaction_type: "unknown_legacy", h1_known: 0, h2_known: 0, transition_category: "" }));
+    } else if (table === "reannotations") {
+      const pm = new Map<string, string>();
+      const rs = await c.env.DB.prepare("SELECT r.*, u.email FROM reannotations r LEFT JOIN users u ON u.user_id=r.user_id WHERE r.project_id=? ORDER BY r.created_at, r.rowid").bind(projectId).all<any>();
+      for (const r of rs.results ?? []) if (!pm.has(r.user_id)) pm.set(r.user_id, await pseudonym(projectId, r.user_id));
+      records = (rs.results ?? []).map((r: any) => ({
+        reannotation_id: r.reannotation_id, run_id: r.run_id, participant_id: pm.get(r.user_id), item_id: r.item_id, kind: r.kind, label: r.label,
+        prior_h1_label: r.prior_h1_label ?? "", prior_h2_label: r.prior_h2_label ?? "", codebook_version: r.codebook_version, note: r.note ?? "", active_ms: r.active_ms ?? "", created_at: r.created_at,
+        ...(identify ? { participant_email: r.email ?? "" } : {})
+      }));
     } else {
       const rs = await c.env.DB.prepare("SELECT * FROM ai_proposals WHERE project_id=? ORDER BY created_at, rowid").bind(projectId).all<any>();
       records = (rs.results ?? []).map((p: any) => ({
@@ -483,6 +528,7 @@ type ProvRow = {
   human_explanation: string | null; human_confidence: number | null; h2_created_at: string | null;
   provider: string | null; model: string | null; proposal_created_at: string | null; proposal_status: string | null;
   h1_snapshot: string | null;
+  first_exposed_at: string | null; project_schema: number | null; legacy_llm_exists: number;
 };
 
 async function loadProvenanceRows(env: Env, projectId: string): Promise<ProvRow[]> {
@@ -491,7 +537,10 @@ async function loadProvenanceRows(env: Env, projectId: string): Promise<ProvRow[
             ml.label AS h1_label, ml.created_at AS h1_created_at, ml.scheme_version AS h1_scheme_version,
             d.decision_id, d.proposal_id, d.prompt_condition, d.proposed_label, d.final_label, d.interaction_type, d.bulk_batch_id,
             d.active_ms, d.human_explanation, d.human_confidence, d.created_at AS h2_created_at, d.h1_label AS h1_snapshot,
-            p.provider, p.model, p.created_at AS proposal_created_at, p.status AS proposal_status
+            p.provider, p.model, p.created_at AS proposal_created_at, p.status AS proposal_status,
+            (SELECT e.first_exposed_at FROM ai_exposures e WHERE e.project_id=ml.project_id AND e.user_id=ml.user_id) AS first_exposed_at,
+            (SELECT pr.provenance_schema FROM projects pr WHERE pr.project_id=ml.project_id) AS project_schema,
+            EXISTS(SELECT 1 FROM llm_labels ll WHERE ll.project_id=ml.project_id AND ll.item_id=ml.item_id) AS legacy_llm_exists
      FROM manual_labels ml
      JOIN data_items di ON di.project_id=ml.project_id AND di.item_id=ml.item_id
      LEFT JOIN users u ON u.user_id=ml.user_id
@@ -510,7 +559,7 @@ async function pseudonym(projectId: string, userId: string): Promise<string> {
 
 export const PROVENANCE_COLUMNS = [
   "participant_id", "item_id", "item_order", "unit_text",
-  "h1_label", "h1_submitted_at", "h1_codebook_version",
+  "h1_label", "h1_submitted_at", "h1_codebook_version", "h1_before_phase2_open", "h1_independence", "first_ai_exposure_at", "legacy_project",
   "proposal_id", "prompt_condition", "provider", "is_demo", "model", "proposal_created_at", "ai_label",
   "h2_status", "h2_label", "h2_submitted_at", "interaction_type", "bulk_batch_id", "active_ms",
   "human_explanation", "human_confidence", "transition_code", "transition_category", "complete", "incomplete_reason"
@@ -522,13 +571,29 @@ async function pseudonymMap(projectId: string, rows: ProvRow[]): Promise<Map<str
   return m;
 }
 
-function provenanceRecord(r: ProvRow, pseudo: Map<string, string>, includeText: boolean, identify: boolean): Record<string, unknown> {
+export type H1Independence = "no_ai_exposure_recorded" | "before_first_ai_exposure" | "after_first_ai_exposure" | "unverified_legacy";
+/**
+ * Unit-level and session-level independence of H1, stated explicitly and never inferred from H2:
+ *  - before_first_ai_exposure / no_ai_exposure_recorded: the participant had not been shown any AI output when they submitted this H1.
+ *  - after_first_ai_exposure: H1 was submitted LATE, after the participant had already seen AI output on other units.
+ *    Unit-level independence still holds (this unit's AI was not shown before this H1) but session-wide independence does not.
+ *  - unverified_legacy: project predates provenance tracking and the unit had a legacy LLM record.
+ */
+export function h1Independence(r: Pick<ProvRow, "h1_created_at" | "first_exposed_at" | "project_schema" | "legacy_llm_exists">): H1Independence {
+  if (r.project_schema === null && r.legacy_llm_exists) return "unverified_legacy";
+  if (!r.first_exposed_at) return "no_ai_exposure_recorded";
+  return r.h1_created_at < r.first_exposed_at ? "before_first_ai_exposure" : "after_first_ai_exposure";
+}
+
+function provenanceRecord(r: ProvRow, pseudo: Map<string, string>, includeText: boolean, identify: boolean, openedAt: string | null): Record<string, unknown> {
   const t = classifyTransition(r.h1_label, r.proposed_label, r.final_label);
   const decided = r.decision_id !== null;
   const rec: Record<string, unknown> = {
     participant_id: pseudo.get(r.user_id) ?? "",
     item_id: r.item_id, item_order: r.ordering, unit_text: includeText ? r.content_text : "",
     h1_label: r.h1_label, h1_submitted_at: r.h1_created_at, h1_codebook_version: r.h1_scheme_version,
+    h1_before_phase2_open: openedAt === null || r.h1_created_at < openedAt ? 1 : 0,
+    h1_independence: h1Independence(r), first_ai_exposure_at: r.first_exposed_at ?? "", legacy_project: r.project_schema === null ? 1 : 0,
     proposal_id: r.proposal_id ?? "", prompt_condition: r.prompt_condition ?? "", provider: r.provider ?? "",
     is_demo: r.provider === "mock-deterministic" ? 1 : r.provider ? 0 : "", model: r.model ?? "", proposal_created_at: r.proposal_created_at ?? "", ai_label: r.proposed_label ?? "",
     h2_status: decided ? "submitted" : "missing", h2_label: r.final_label ?? "", h2_submitted_at: r.h2_created_at ?? "",
@@ -541,6 +606,8 @@ function provenanceRecord(r: ProvRow, pseudo: Map<string, string>, includeText: 
 }
 
 function buildDashboard(rows: ProvRow[], pseudo: Map<string, string>, open: boolean, settings: Phase2Settings, env: Env) {
+  const independence: Record<string, number> = { no_ai_exposure_recorded: 0, before_first_ai_exposure: 0, after_first_ai_exposure: 0, unverified_legacy: 0 };
+  for (const r of rows) independence[h1Independence(r)]++;
   const perUser = new Map<string, any>();
   const cat: Record<string, number> = Object.fromEntries(TRANSITION_CATEGORIES.map((k) => [k, 0]));
   const byCond: Record<string, number> = {};
@@ -570,6 +637,8 @@ function buildDashboard(rows: ProvRow[], pseudo: Map<string, string>, open: bool
     h1_total: rows.length,
     h2_total: rows.filter((r) => r.decision_id).length,
     h2_missing: rows.filter((r) => !r.decision_id).length,
+    h1_independence_counts: independence,
+    h1_independence_note: "after_first_ai_exposure = H1 submitted after the participant had already seen AI output on other units (unit-level but not session-wide independence); unverified_legacy = project predates provenance tracking.",
     interaction_counts: byInteraction,
     prompt_condition_counts: byCond,
     transition_counts: cat,

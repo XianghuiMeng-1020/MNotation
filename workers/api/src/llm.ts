@@ -9,6 +9,10 @@ export type RunInput = {
   fewShotBlock?: string;
   /** Use the deterministic demonstration provider (no network, no credentials) */
   mock?: boolean;
+  /** Sampling temperature for live providers (default 0). */
+  temperature?: number;
+  /** Distinguishes repeated samples of the same unit for the deterministic mock (ED-AL sampling). */
+  sampleKey?: string;
 };
 
 export type LlmRunResult = {
@@ -69,7 +73,7 @@ function buildSystemPrompt(input: RunInput) {
 
 /** Deterministic demonstration provider. NOT a language model; results carry no evidence of model quality. */
 export function runMock(input: RunInput): LlmRunResult {
-  const idx = fnv1a(`${input.mode}\u0000${input.mode === "custom" ? input.prompt : ""}\u0000${input.text}`) % Math.max(1, input.labels.length);
+  const idx = fnv1a(`${input.mode}\u0000${input.mode === "custom" ? input.prompt : ""}\u0000${input.text}${input.sampleKey ? `\u0000${input.sampleKey}` : ""}`) % Math.max(1, input.labels.length);
   const label = input.labels[idx] ?? null;
   return {
     label,
@@ -95,7 +99,7 @@ async function chat(base: string, apiKey: string | undefined, model: string, inp
       signal: ctrl.signal,
       body: JSON.stringify({
         model,
-        temperature: 0,
+        temperature: input.temperature ?? 0,
         messages: [
           { role: "system", content: buildSystemPrompt(input) },
           { role: "user", content: input.text }

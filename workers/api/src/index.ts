@@ -7,6 +7,7 @@ import { createProject, getActiveScheme, assertProjectMember } from "./db";
 import { chunkData } from "./chunker";
 import { parseImport, base64ToBytes, bytesToBase64, sanitizeFilename, MAX_UPLOAD_BYTES, type ImportIssue } from "./importer";
 import { pingLlm, suggestCodebookFromSamples } from "./llm";
+import { registerReannotationRoutes } from "./reannotation";
 import { registerPhase2Routes, isPhase2Open } from "./phase2";
 import { buildIrrSummary } from "./irr";
 import {
@@ -277,6 +278,7 @@ app.post("/api/auth/logout", async (c) => {
   return new Response(JSON.stringify({ ok: true }), { status: 200, headers });
 });
 
+registerReannotationRoutes(app, { getMemberRole, appendAudit });
 registerPhase2Routes(app, { getMemberRole, consumeCustomPromptQuota, appendAudit });
 
 /** Find the user row for an email (users.email is UNIQUE), creating a placeholder `email:<addr>` row if needed. */
@@ -356,7 +358,7 @@ app.patch("/api/projects/:id", async (c) => {
 });
 
 const PROJECT_SCOPED_TABLES = [
-  "h2_decisions", "bulk_accept_batches", "ai_proposals", "manual_labels", "llm_labels", "label_attempts", "assignments", "al_scores", "al_runs",
+  "h2_decisions", "bulk_accept_batches", "ai_proposals", "ai_exposures", "al_selections", "reannotations", "manual_labels", "llm_labels", "label_attempts", "assignments", "al_scores", "al_runs",
   "conflicts", "messages", "notifications", "prompts", "irr_snapshots", "config", "page_views", "span_annotations", "audit_log",
   "project_webhooks", "project_few_shot", "llm_run_counts", "survey_responses", "data_items", "datasets", "coding_schemes", "project_members"
 ];
@@ -370,13 +372,29 @@ app.delete("/api/projects/:id", async (c) => {
   if (c.req.query("confirm") !== projectId && body?.confirm !== projectId) {
     return json(c, { error: "confirmation_required", message: "Deleting a project permanently erases its data, labels and AI proposals. Repeat the request with confirm=<project_id> to proceed." }, 400);
   }
+  // Controlled lifecycle: a project holding provenance records (H1 / AI proposals / H2) needs a second, explicit confirmation,
+  // and a content-free tombstone (counts only) is written in the same transaction as the erasure.
+  const cnt = async (sql: string) => Number((await c.env.DB.prepare(sql).bind(projectId).first<any>())?.n ?? 0);
+  const counts = {
+    h1: await cnt("SELECT COUNT(*) n FROM manual_labels WHERE project_id=? AND phase='normal'"),
+    proposals: await cnt("SELECT COUNT(*) n FROM ai_proposals WHERE project_id=?"),
+    h2: await cnt("SELECT COUNT(*) n FROM h2_decisions WHERE project_id=?"),
+    bulk: await cnt("SELECT COUNT(*) n FROM bulk_accept_batches WHERE project_id=?"),
+    reannotations: await cnt("SELECT COUNT(*) n FROM reannotations WHERE project_id=?")
+  };
+  if ((counts.h2 > 0 || counts.proposals > 0 || counts.reannotations > 0) && c.req.query("erase_provenance") !== "yes" && body?.erase_provenance !== "yes") {
+    return json(c, { error: "provenance_present", message: "This project contains provenance records (AI proposals, final decisions or re-annotations). Export them first (Export → Provenance), then repeat the request with erase_provenance=yes to erase them permanently.", counts }, 409);
+  }
   // Uploaded files in R2
   if (c.env.UPLOADS) {
     const ds = await c.env.DB.prepare("SELECT r2_key FROM datasets WHERE project_id=?").bind(projectId).all<{ r2_key: string }>();
     for (const d of ds.results ?? []) await c.env.UPLOADS.delete(d.r2_key);
   }
   // The project row goes first: the provenance triggers only protect rows of existing projects.
-  const stmts = [c.env.DB.prepare("PRAGMA defer_foreign_keys = on"), c.env.DB.prepare("DELETE FROM projects WHERE project_id=?").bind(projectId)];
+  const stmts = [
+    c.env.DB.prepare("INSERT OR REPLACE INTO project_deletions(project_id,deleted_by_user_id,deleted_at,provenance_schema,h1_count,proposal_count,h2_count,bulk_batch_count,reannotation_count) VALUES(?,?,?,(SELECT provenance_schema FROM projects WHERE project_id=?),?,?,?,?,?)")
+      .bind(projectId, user.userId, nowIso(), projectId, counts.h1, counts.proposals, counts.h2, counts.bulk, counts.reannotations),
+    c.env.DB.prepare("PRAGMA defer_foreign_keys = on"), c.env.DB.prepare("DELETE FROM projects WHERE project_id=?").bind(projectId)];
   for (const t of PROJECT_SCOPED_TABLES) {
     // interaction_events are keyed by attempt, not project
     stmts.push(c.env.DB.prepare(`DELETE FROM ${t} WHERE project_id=?`).bind(projectId));
@@ -815,12 +833,9 @@ app.get("/api/projects/:id/labeling/item/:itemId", async (c) => {
     c.env.DB.prepare("SELECT * FROM data_items WHERE project_id=? AND item_id=?").bind(projectId, itemId).first<any>(),
     c.env.DB.prepare("SELECT label FROM manual_labels WHERE project_id=? AND user_id=? AND item_id=? ORDER BY updated_at DESC LIMIT 1").bind(projectId, user.userId, itemId).first<any>()
   ]);
-  // AI output is only returned after (a) Phase 2 is open and (b) the caller has submitted their own H1 for this unit.
-  let llm: string | null = null;
-  if (my && (await isPhase2Open(c.env, projectId))) {
-    const p = await c.env.DB.prepare("SELECT proposed_label FROM ai_proposals WHERE project_id=? AND item_id=? AND status='valid' ORDER BY created_at DESC, rowid DESC LIMIT 1").bind(projectId, itemId).first<any>();
-    llm = p?.proposed_label ?? null;
-  }
+  // AI output is NEVER returned by this endpoint. The only channel is /phase2/units and /phase2/proposal, which
+  // gate on H1, record the exposure and attribute exactly one proposal id. llm_label is kept (null) for client compatibility.
+  const llm: string | null = null;
   return json(c, { item, my_label: my?.label ?? null, llm_label: llm });
 });
 
@@ -830,10 +845,9 @@ app.get("/api/projects/:id/labeling/item/:itemId/comparison", async (c) => {
   const data = await c.env.DB.prepare("SELECT label AS manual_label FROM manual_labels WHERE project_id=? AND item_id=? AND user_id=? ORDER BY updated_at DESC LIMIT 1")
     .bind(projectId, c.req.param("itemId"), user.userId).first<any>();
   if (!data) return json(c, { comparison: null });
-  if (!(await isPhase2Open(c.env, projectId))) return json(c, { comparison: { manual_label: data.manual_label, predicted_label: null, accepted_label: null } });
-  const p = await c.env.DB.prepare("SELECT proposed_label, self_reported_confidence, explanation FROM ai_proposals WHERE project_id=? AND item_id=? AND status='valid' ORDER BY created_at DESC, rowid DESC LIMIT 1").bind(projectId, c.req.param("itemId")).first<any>();
-  const d = await c.env.DB.prepare("SELECT final_label FROM h2_decisions WHERE project_id=? AND user_id=? AND item_id=?").bind(projectId, user.userId, c.req.param("itemId")).first<any>();
-  return json(c, { comparison: { manual_label: data.manual_label, predicted_label: p?.proposed_label ?? null, accepted_label: d?.final_label ?? null, confidence: null, reasoning: null } });
+  const d = await c.env.DB.prepare("SELECT final_label, proposed_label FROM h2_decisions WHERE project_id=? AND user_id=? AND item_id=?").bind(projectId, user.userId, c.req.param("itemId")).first<any>();
+  // predicted_label is only revealed for a unit the caller has already DECIDED (the proposal they were shown and acted on).
+  return json(c, { comparison: { manual_label: data.manual_label, predicted_label: d?.proposed_label ?? null, accepted_label: d?.final_label ?? null, confidence: null, reasoning: null } });
 });
 
 // Superseded by /api/projects/:id/phase2/* (E1). The old endpoints overwrote proposals per item, stored a single
@@ -1063,28 +1077,7 @@ app.get("/api/projects/:id/irr/drill", async (c) => {
   return json(c, { low_agreement_categories: low, snapshot_id: snap?.snapshot_id ?? null });
 });
 
-app.post("/api/projects/:id/al/run", async (c) => {
-  const runId = uid("al_");
-  await c.env.DB.prepare("INSERT INTO al_runs(run_id,project_id,created_at,status,detail_json) VALUES(?,?,?,?,?)")
-    .bind(runId, c.req.param("id"), nowIso(), "done", JSON.stringify({ note: "Placeholder AL run. Use run-step for full ED-AL." })).run();
-  return json(c, { run_id: runId, status: "done" });
-});
-
-app.post("/api/projects/:id/al/run-step", async (c) => {
-  await c.env.DB.prepare("UPDATE al_runs SET status='done' WHERE project_id=? AND status='running'").bind(c.req.param("id")).run();
-  return json(c, { ok: true });
-});
-
-app.get("/api/projects/:id/al/status", async (c) => {
-  const row = await c.env.DB.prepare("SELECT * FROM al_runs WHERE run_id=? AND project_id=?").bind(c.req.query("run_id"), c.req.param("id")).first<any>();
-  return json(c, row ?? { status: "unknown" });
-});
-
-app.post("/api/projects/:id/al/ensure-assignments", async (c) => json(c, { ok: true, status: "already_ready" }));
-app.get("/api/projects/:id/al/scores", async (c) => {
-  const rows = await c.env.DB.prepare("SELECT * FROM al_scores WHERE project_id=? ORDER BY score DESC").bind(c.req.param("id")).all();
-  return json(c, { scores: rows.results ?? [] });
-});
+// ED-AL selection and re-annotation: see reannotation.ts (registered with the Phase 2 routes)
 
 app.post("/api/projects/:id/irr/calculate", async (c) => {
   const projectId = c.req.param("id");

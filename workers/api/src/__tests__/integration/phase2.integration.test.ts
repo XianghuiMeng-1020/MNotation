@@ -188,23 +188,23 @@ describe("G05/G06/G07/G09: Phase 2 with preserved provenance", () => {
 
   it("Accept All: count guard, one H2 row per unit, shared batch id, distinguishable from individual accepts, idempotent", async () => {
     // b has H1 for 3 units and no proposals yet: nothing eligible
-    const none = await b.post(`${base()}/phase2/accept-all`, { prompt_condition: "prompt1", expected_count: 3 });
+    const none = await b.post(`${base()}/phase2/accept-all`, { prompt_condition: "prompt1", items: [{ item_id: itemIds[0], proposal_id: "prop_nope" }], expected_count: 1 });
     expect(none.status).toBe(409);
-    expect(none.json.error).toBe("count_mismatch");
+    expect(none.json.error).toBe("batch_rejected");
     // owner pre-generates proposals (managers only); participants still cannot see them without H1
     expect((await a.post(`${base()}/phase2/proposals/generate-batch`, { prompt_condition: "prompt1" })).status).toBe(403);
     const gen = await owner.post(`${base()}/phase2/proposals/generate-batch`, { prompt_condition: "prompt1" });
     expect(gen.json.failed).toEqual([]);
     const listB = (await b.get(`${base()}/phase2/units?condition=prompt1`)).json;
-    expect(listB.units.every((u: any) => ["u1", "u2", "u3"].includes(u.item_id) || true)).toBe(true);
     expect(listB.units).toHaveLength(3);
     expect(listB.units.every((u: any) => u.proposal)).toBe(true);
-    const stale = await b.post(`${base()}/phase2/accept-all`, { prompt_condition: "prompt1", expected_count: 2 });
+    const items = listB.units.map((u: any) => ({ item_id: u.item_id, proposal_id: u.proposal.proposal_id }));
+    const stale = await b.post(`${base()}/phase2/accept-all`, { prompt_condition: "prompt1", items, expected_count: 2 });
     expect(stale.json.error).toBe("count_mismatch");
-    const ok = await b.post(`${base()}/phase2/accept-all`, { prompt_condition: "prompt1", expected_count: 3, client_request_id: "bulk-b" });
+    const ok = await b.post(`${base()}/phase2/accept-all`, { prompt_condition: "prompt1", items, expected_count: 3, client_request_id: "bulk-b" });
     expect(ok.status).toBe(200);
     expect(ok.json.accepted).toBe(3);
-    const again = await b.post(`${base()}/phase2/accept-all`, { prompt_condition: "prompt1", expected_count: 3, client_request_id: "bulk-b" });
+    const again = await b.post(`${base()}/phase2/accept-all`, { prompt_condition: "prompt1", items, expected_count: 3, client_request_id: "bulk-b" });
     expect(again.json.idempotent).toBe(true);
     expect(again.json.batch_id).toBe(ok.json.batch_id);
     const rows = asObjects(parseCsv((await owner.get(`${base()}/export/provenance?format=csv`)).text));
@@ -214,7 +214,7 @@ describe("G05/G06/G07/G09: Phase 2 with preserved provenance", () => {
     expect(bulk.every((r) => r.interaction_type === "bulk_accept" && r.active_ms === "" && r.h2_label === r.ai_label)).toBe(true);
     expect(rows.some((r) => r.interaction_type === "accept")).toBe(true); // a's individual accepts are distinguishable
     // a later Accept All with nothing pending is a 409, not a silent no-op
-    expect((await b.post(`${base()}/phase2/accept-all`, { prompt_condition: "prompt1", expected_count: 1 })).status).toBe(409);
+    expect((await b.post(`${base()}/phase2/accept-all`, { prompt_condition: "prompt1", items, expected_count: 3 })).status).toBe(409); // already decided: never silently re-accepted
   });
 
   it("H1 is frozen: undo is refused after Phase 2 opens; H1 cannot be undone through the API (trigger checks run post-run)", async () => {
@@ -245,6 +245,7 @@ describe("G11/G12: dashboard and exports are consistent with persisted records",
     for (const r of rows) if (r.transition_category) cats[r.transition_category] = (cats[r.transition_category] ?? 0) + 1;
     for (const [k, v] of Object.entries(dash.transition_counts)) expect(v, k).toBe(cats[k] ?? 0);
     expect(dash.participants).toBe(new Set(rows.map((r) => r.participant_id)).size);
+    expect(dash.h1_independence_counts).toBeTruthy();
     expect(dash.kappa_note).toMatch(/not human inter-rater/i);
   });
   it("CSV, JSONL and JSON exports agree; unicode and escaping survive; formulas are neutralised in CSV only", async () => {
@@ -383,7 +384,13 @@ describe("codebook and project safeguards", () => {
     await a.post(P("/phase2/decide"), { item_id: s.items[0], proposal_id: pr.proposal_id, action: "accept" });
     expect((await a.call("DELETE", `/api/projects/${s.proj}`)).status).toBe(403);
     expect((await owner.call("DELETE", `/api/projects/${s.proj}`)).status).toBe(400);
-    expect((await owner.call("DELETE", `/api/projects/${s.proj}?confirm=${s.proj}`)).status).toBe(200);
+    const guarded = await owner.call("DELETE", `/api/projects/${s.proj}?confirm=${s.proj}`);
+    expect(guarded.status).toBe(409);
+    expect(guarded.json.error).toBe("provenance_present");
+    expect(guarded.json.counts.h2).toBe(1);
+    expect((await owner.get(`/api/projects/${s.proj}/phase2/state`)).status).toBe(200); // still there
+    expect((await owner.call("DELETE", `/api/projects/${s.proj}?confirm=${s.proj}&erase_provenance=yes`)).status).toBe(200);
+    expect((await owner.get(`/api/projects/${s.proj}`)).status).toBeGreaterThanOrEqual(403);
   });
   it("CSV label export neutralises spreadsheet formulas", async () => {
     const s = await setup(["=1+1", "+cmd", "-2", "@SUM(A1)", "plain"]);
