@@ -216,7 +216,7 @@ app.post("/api/auth/login", async (c) => {
   const userId = existing?.user_id ?? email;
 
   await c.env.DB.prepare(
-    "INSERT INTO users(user_id, email, display_name, created_at, last_active_at) VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET display_name=COALESCE(excluded.display_name, users.display_name), last_active_at=excluded.last_active_at"
+    "INSERT INTO users(user_id, email, display_name, created_at, last_active_at) VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET display_name=CASE WHEN COALESCE(users.display_name,'')='' THEN excluded.display_name ELSE users.display_name END, last_active_at=excluded.last_active_at"
   ).bind(userId, email, displayName, nowIso(), nowIso()).run();
 
   const cookieVal = await createSessionCookieValue({ email, name: displayName, userId }, c.env);

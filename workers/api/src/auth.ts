@@ -135,7 +135,7 @@ export const requireAuth: MiddlewareHandler<{ Bindings: Env }> = async (c, next)
 
   (c as any).set("user", resolvedUser);
   await c.env.DB.prepare(
-    "INSERT INTO users(user_id, email, display_name, created_at, last_active_at) VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET display_name=COALESCE(excluded.display_name, users.display_name), last_active_at=excluded.last_active_at"
+    "INSERT INTO users(user_id, email, display_name, created_at, last_active_at) VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET display_name=CASE WHEN COALESCE(users.display_name,'')='' THEN excluded.display_name ELSE users.display_name END, last_active_at=excluded.last_active_at"
   ).bind(resolvedUser.userId, resolvedUser.email, resolvedUser.displayName, nowIso(), nowIso()).run();
   await next();
 };
