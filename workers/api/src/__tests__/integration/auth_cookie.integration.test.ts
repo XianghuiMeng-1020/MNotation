@@ -23,6 +23,28 @@ describe("session cookie attributes", () => {
   });
 });
 
+/** Regression: a new account's first requests, sent in parallel by the web app, raced on creating the rate-limit row
+ *  (HTTP 500, "UNIQUE constraint failed: api_rate_buckets.bucket_key"). The race is timing-dependent (about 1 in 40–150
+ *  rounds locally), so this stress test can miss it; the fix is a single atomic upsert. */
+describe("per-account API rate limit", () => {
+  it("a new account's first parallel requests all succeed", async () => {
+    for (let round = 0; round < 40; round++) {
+      const c = await new Client(`parallel-${uniq()}@example.org`).login();
+      const statuses = (await Promise.all(Array.from({ length: 4 }, (_, i) => c.get(i % 2 ? "/api/projects" : "/api/auth/me")))).map((r) => r.status);
+      expect(statuses).toEqual(Array(4).fill(200));
+    }
+  });
+  it("allows 300 requests per minute and refuses the next one", async () => {
+    const c = await new Client(`ratelimit-${uniq()}@example.org`).login();
+    const statuses: number[] = [];
+    for (let i = 0; i < 30; i++) statuses.push(...(await Promise.all(Array.from({ length: 10 }, () => c.get("/api/auth/me")))).map((r) => r.status));
+    expect(statuses.filter((s) => s === 200).length).toBe(300);
+    const over = await c.get("/api/auth/me");
+    expect(over.status).toBe(429);
+    expect(over.json.error).toBe("rate_limited");
+  });
+});
+
 describe("deployed version", () => {
   it("/api/health reports the commit the Worker was deployed from", async () => {
     const h = (await (await fetch(`${API}/api/health`)).json()) as any;

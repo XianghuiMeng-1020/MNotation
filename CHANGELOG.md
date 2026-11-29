@@ -20,6 +20,8 @@
 * Import no longer codes an identifier column when a file has no column named like text: it picks the column with the longest text and says so (`TEXT_COLUMN_GUESSED`), or refuses the file with `NO_TEXT_COLUMN` when every column holds only ids or single tokens. Choosing the Dialogue data type now selects the *Dialogue Turns* chunking mode and the `speaker`/`role` column.
 * The Phase 2 provider selector warns when *Live* is chosen but no provider is configured on the server. User guide, troubleshooting and README name the controls as they appear in the interface.
 * Survey import no longer falls back to a deployment-wide `QUALTRICS_API_TOKEN` (any signed-in user could create a project and read every survey of that account, and the SurveyMonkey path would have sent the Qualtrics token to SurveyMonkey); the token is supplied with each import and not stored.
+* A new account's first requests, sent in parallel by the web app, could fail with HTTP 500 (`UNIQUE constraint failed: api_rate_buckets.bucket_key`): the per-account rate limiter read and then inserted its counter in two statements. It is now one atomic upsert.
+* Buttons and coding-label buttons no longer move on hover (a lifted button could slide out from under a cursor resting near its edge and jitter).
 ### Added
 * Exports carry `source_id` (the uploaded file's own record id), and the coding page names the unit by it, so results can be joined back to the source file.
 * Header shows who is signed in, with a Sign out button. The project wizard requires at least two codes and can load the example codebook or a JSON codebook; its former "Labeling mode" step (settings that had no effect) now explains the Phase 1 → Phase 2 → export workflow. Opening Phase 2 asks for confirmation.

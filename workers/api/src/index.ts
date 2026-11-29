@@ -160,21 +160,13 @@ async function appendAudit(
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX = 300;
 
+/** One atomic statement: a user's first requests arrive in parallel, and a separate SELECT-then-INSERT raced on the primary key. */
 async function checkApiRateLimit(env: Env, bucketKey: string): Promise<boolean> {
   const now = Date.now();
-  const row = await env.DB.prepare("SELECT count, window_start_ms FROM api_rate_buckets WHERE bucket_key=?")
-    .bind(bucketKey).first<{ count: number; window_start_ms: number }>();
-  if (!row) {
-    await env.DB.prepare("INSERT INTO api_rate_buckets(bucket_key,count,window_start_ms) VALUES(?,?,?)").bind(bucketKey, 1, now).run();
-    return true;
-  }
-  if (now - row.window_start_ms > RATE_WINDOW_MS) {
-    await env.DB.prepare("UPDATE api_rate_buckets SET count=1, window_start_ms=? WHERE bucket_key=?").bind(now, bucketKey).run();
-    return true;
-  }
-  if (row.count >= RATE_MAX) return false;
-  await env.DB.prepare("UPDATE api_rate_buckets SET count=count+1 WHERE bucket_key=?").bind(bucketKey).run();
-  return true;
+  const row = await env.DB.prepare(
+    "INSERT INTO api_rate_buckets(bucket_key,count,window_start_ms) VALUES(?,1,?) ON CONFLICT(bucket_key) DO UPDATE SET count=CASE WHEN ?-window_start_ms>? THEN 1 ELSE count+1 END, window_start_ms=CASE WHEN ?-window_start_ms>? THEN ? ELSE window_start_ms END RETURNING count"
+  ).bind(bucketKey, now, now, RATE_WINDOW_MS, now, RATE_WINDOW_MS, now).first<{ count: number }>();
+  return (row?.count ?? 1) <= RATE_MAX;
 }
 
 async function fireProjectWebhooks(env: Env, projectId: string, event: string, payload: Record<string, unknown>) {

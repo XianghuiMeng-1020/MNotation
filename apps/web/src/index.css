@@ -331,7 +331,6 @@ body {
 .label-btn:hover {
   border-color: var(--color-primary);
   box-shadow: 0 0 0 3px var(--color-primary-glow);
-  transform: translateY(-1px);
 }
 
 .label-btn:active { transform: scale(0.97); }
@@ -366,10 +365,10 @@ body {
   position: relative;
 }
 
+/* Buttons do not move on hover: a lifted button can slide out from under a cursor resting near its edge and jitter. */
 .btn:hover {
   background: var(--color-surface-hover);
   border-color: var(--color-primary);
-  transform: translateY(-1px);
   box-shadow: var(--shadow-sm);
 }
 .btn:active { transform: scale(0.97); }
@@ -386,7 +385,6 @@ body {
 .btn.primary:hover {
   background: var(--grad-primary-hover);
   box-shadow: 0 6px 24px rgba(99,102,241,0.4);
-  transform: translateY(-2px);
 }
 .btn.primary:active { transform: scale(0.97); box-shadow: 0 2px 8px rgba(99,102,241,0.3); }
 .btn.primary:disabled { opacity: 0.4; transform: none; }
