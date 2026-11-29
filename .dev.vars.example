@@ -1,0 +1,11 @@
+# Copy to `.dev.vars` (git-ignored) for `wrangler dev`. Every value below is a placeholder; never commit real keys.
+AUTH_COOKIE_SECRET=change-me-to-a-long-random-string
+ALLOWED_ORIGINS=http://localhost:5173
+# Optional: a language-model provider. Without any of these, Phase 2 can still be used with the built-in
+# deterministic mock provider (set "LLM provider = mock" in the Phase 2 admin page, or LLM_FORCE_MOCK=true).
+# QWEN_API_KEY=
+# OPENAI_API_KEY=
+# CUSTOM_LLM_BASE_URL=http://localhost:11434/v1
+# CUSTOM_LLM_API_KEY=
+# CUSTOM_LLM_MODEL=llama3
+# LLM_FORCE_MOCK=true

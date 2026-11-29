@@ -63,6 +63,7 @@ export class ApiError extends Error {
 
 /** Human-readable text for an API failure (server `message` if present, else a short generic text). */
 export function describeApiError(e: unknown, fallback = "Request failed"): string {
+  if (e instanceof ApiError && e.status === 401) return "You are not signed in (the session cookie was not accepted or has expired). Sign in again; if this repeats, check that your browser allows cookies for this site.";
   if (e instanceof ApiError) return String(e.body?.message ?? e.body?.error ?? e.message ?? fallback).slice(0, 400);
   if (e instanceof TypeError) return "Network error: the server could not be reached.";
   return e instanceof Error ? e.message.slice(0, 400) : fallback;
@@ -348,6 +349,9 @@ export const api = {
     return { blob: await r.blob(), meta };
   },
   shareStats: (token: string) => req(`/api/share/stats?token=${encodeURIComponent(token)}`),
+  // Client-error reporting is served by the V1 workshop backend only; the V2 worker has no such route, so it is a no-op unless that backend is enabled.
   reportClientError: (payload: { message: string; stack?: string; page?: string; extra?: unknown }) =>
-    req("/api/client/errors", { method: "POST", body: JSON.stringify(payload) }),
+    import.meta.env.VITE_ENABLE_V1_WORKSHOP === "true"
+      ? req("/api/client/errors", { method: "POST", body: JSON.stringify(payload) })
+      : Promise.resolve(null),
 };

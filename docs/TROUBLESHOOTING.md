@@ -1,0 +1,15 @@
+# Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| "Failed to process file. Please try again." (earlier version) | The old upload path swallowed validation errors | Fixed: the file is validated in the browser with the same code as the server; every problem is listed with line, field and hint. If you still see an error box, read its text — it names the problem. |
+| Upload step: red ✗ and **Next** disabled | The file is invalid | Compare with `apps/web/public/examples/`; see [INPUT_FORMATS](INPUT_FORMATS.md). Limits: 10 MB, 50 000 records, 20 000 characters per record. |
+| "You are not signed in (the session cookie was not accepted…)" | Cookies blocked, or (older versions) Safari dropped a `Secure` cookie on plain http | Update to this version; allow cookies for the site. Over http the app now uses a same-origin `Lax` cookie. |
+| Phase 2 page says "not open yet" | The owner has not opened Phase 2 | Owner: *AI-assisted review → Manage → Open Phase 2*. |
+| "No language-model provider is configured" | No key set and the project is not in mock mode | Set a provider key (see `.dev.vars.example`) or choose *mock* in Manage. |
+| Suggestion fails with rate-limit / timeout / auth error | The provider answered with 429 / was slow / rejected the key | Retry the unit later; nothing was recorded. An unusable model answer is stored as `invalid_output` and never offered as a label. |
+| "The list was reloaded because it changed on the server" | Another tab or a retry already changed state | Check the reloaded list; decisions already recorded are final. |
+| "No connection. Nothing was saved. You can retry safely" | The request did not reach the server | Press *Retry*; the same request id is reused, so it is recorded at most once. |
+| `npm ci` hangs | Lifecycle (post-install) scripts of optional native packages | Use `npm ci --ignore-scripts && npm rebuild esbuild workerd` (what CI does). |
+| Browser tests: Firefox "sandbox_extension_issue_file_to_process" | Local macOS sandbox restriction | Run Firefox in CI, or `npx playwright install firefox` on an unrestricted machine. |
+| V1 workshop pages say "not part of this build" | They need the separate hosted V1 backend | Set `VITE_ENABLE_V1_WORKSHOP=true` only for a deployment proxied to that backend. |

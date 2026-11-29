@@ -91,6 +91,7 @@ export function ChunkingPreview({ config, onChange, columns = [], preview = [] }
       <div style={{ marginBottom: "1rem" }}>
         <label style={{ fontWeight: 500, display: "block", marginBottom: "0.4rem" }}>{t("chunk.mode")}</label>
         <select
+          data-testid="chunk-mode"
           className="input"
           value={config.mode}
           onChange={(e) => set({ mode: e.target.value as ChunkConfig["mode"] })}

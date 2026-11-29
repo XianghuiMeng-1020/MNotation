@@ -36,6 +36,7 @@ export function LabelingCard({ labels, onSubmit, disabled = false }: Props) {
           <button
             key={label}
             className="label-btn"
+            data-testid={`label-${label}`}
             onClick={() => !disabled && onSubmit(label)}
             disabled={disabled}
             style={{ opacity: disabled ? 0.5 : 1 }}

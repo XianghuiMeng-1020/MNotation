@@ -1,0 +1,64 @@
+name: CI
+
+# Runs on every push to a feature branch and on pull requests. Uses NO secrets and never deploys
+# (deployment is the separate deploy.yml, which only runs for pushes to main).
+on:
+  push:
+    branches-ignore: ["main"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Install (lifecycle scripts off, then rebuild only the native tools that need it)
+        run: npm ci --ignore-scripts && npm rebuild esbuild workerd
+      - name: Frontend/worker API contract
+        run: npm run check:contract
+      - name: Type-check worker and web
+        run: npm run typecheck
+      - name: Build web
+        run: npm run build:web
+      - name: Unit tests (worker + web)
+        run: npm run test:unit
+      - name: Independent Python provenance self-test
+        run: npm run test:provenance-py
+      - name: Legacy-database migration safety
+        run: npm run test:migration
+      - name: Integration tests against a local Worker (mock LLM stub)
+        run: npm run test:integration
+      - name: Secret scan (tracked files)
+        run: |
+          if git grep -nEI '(sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA |EC )?PRIVATE KEY-----|xox[baprs]-[A-Za-z0-9-]{10,})' -- . ':!package-lock.json' ':!*.test.ts' ':!scripts/llm-stub.mjs'; then
+            echo "possible secret committed"; exit 1; fi
+      - name: Dependency audit (production dependencies, report only)
+        run: npm audit --omit=dev --audit-level=high || true
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    needs: verify
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci --ignore-scripts && npm rebuild esbuild workerd
+      - run: npx playwright install --with-deps chromium firefox webkit
+      - name: Browser tests (chromium, firefox, webkit; desktop and mobile viewports)
+        run: E2E_ALL=1 npx playwright test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: playwright-report
+          path: test-results/

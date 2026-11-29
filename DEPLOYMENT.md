@@ -78,3 +78,13 @@ wrangler pages deploy dist --project-name mnotation
 Create an Access application for the frontend domain and include allowed emails/groups.
 
 The backend reads identity from `Cf-Access-Jwt-Assertion`.
+
+---
+
+## E1 additions (v1.1.0)
+
+* **Back up first** — see [docs/BACKUP_RECOVERY.md](docs/BACKUP_RECOVERY.md). Migrations 0015/0016 are additive only.
+* **Pages ↔ Worker split.** The Pages Function proxy (`apps/web/functions/api/[[path]].ts`) sends `/api/auth/`, `/api/projects/*`, `/api/llm/ping` and `/api/health` to the V2 worker (`mnotation-api`) and everything else to the V1 workshop backend. This repository contains only the V2 worker. The web build hides V1 pages unless `VITE_ENABLE_V1_WORKSHOP=true`.
+* **Updating the hosted app requires deploying both halves**: `npx wrangler deploy` (worker) and `npm run build:web && npx wrangler pages deploy apps/web/dist --project-name=mnotation --branch=main` (web). Pushing to GitHub alone does **not** update the hosted app; `.github/workflows/deploy.yml` deploys only for pushes to `main` and needs the `CLOUDFLARE_API_TOKEN` repository secret. The branch/PR workflow `ci.yml` never deploys and uses no secrets.
+* **Verify a deployment** with an isolated demo project: sign in, create a project from `apps/web/public/examples/sentence_example.csv`, label, set provider *mock*, open Phase 2, accept, export. Do not run load or destructive tests against production.
+* Required Worker secret: `AUTH_COOKIE_SECRET`. Optional: `QWEN_API_KEY`, `OPENAI_API_KEY`, `CUSTOM_LLM_*`. `LLM_FORCE_MOCK=true` forces the mock provider for a whole deployment (demo environments).

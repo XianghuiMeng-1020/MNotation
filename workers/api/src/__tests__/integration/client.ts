@@ -6,19 +6,31 @@ export const EXAMPLES = resolve(__dirname, "../../../../../apps/web/public/examp
 export const exampleBytes = (rel: string) => new Uint8Array(readFileSync(resolve(EXAMPLES, rel)));
 export const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 
+/** Caps simultaneous HTTP connections from the test process (a local dev server resets sockets beyond a few hundred). Sessions stay concurrent; only the number of in-flight sockets is bounded. */
+const MAX_IN_FLIGHT = Number(process.env.IT_MAX_IN_FLIGHT ?? 48);
+let inFlight = 0;
+const waiters: Array<() => void> = [];
+async function slot<T>(fn: () => Promise<T>): Promise<T> {
+  while (inFlight >= MAX_IN_FLIGHT) await new Promise<void>((r) => waiters.push(r));
+  inFlight++;
+  try { return await fn(); } finally { inFlight--; waiters.shift()?.(); }
+}
+
 export class Client {
   cookie = "";
   constructor(public email: string) {}
   async login(): Promise<this> {
-    const r = await fetch(`${API}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: this.email }) });
+    const r = await slot(() => fetch(`${API}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: this.email }) }));
     if (!r.ok) throw new Error(`login failed ${r.status} ${await r.text()}`);
     const sc = r.headers.get("set-cookie") ?? "";
     this.cookie = sc.split(";")[0];
     return this;
   }
   async call(method: string, path: string, body?: unknown): Promise<{ status: number; json: any; text: string; headers: Headers }> {
-    const r = await fetch(`${API}${path}`, { method, headers: { "content-type": "application/json", cookie: this.cookie }, body: body === undefined ? undefined : JSON.stringify(body) });
-    const text = await r.text();
+    const { r, text } = await slot(async () => {
+      const r = await fetch(`${API}${path}`, { method, headers: { "content-type": "application/json", cookie: this.cookie }, body: body === undefined ? undefined : JSON.stringify(body) });
+      return { r, text: await r.text() };
+    });
     let json: any = null;
     try { json = JSON.parse(text); } catch { /* not json */ }
     return { status: r.status, json, text, headers: r.headers };

@@ -19,7 +19,15 @@
     "test:playwright": "playwright test",
     "test:percy": "percy exec -- playwright test tests/e2e/smoke.spec.ts",
     "test:api": "vitest run --config workers/api/vitest.config.ts",
-    "test:integration": "node scripts/run-integration.mjs"
+    "test:integration": "node scripts/run-integration.mjs",
+    "test:browser": "playwright test",
+    "test:browser:all": "E2E_ALL=1 playwright test",
+    "test:migration": "node scripts/migration-safety.mjs",
+    "test:provenance-py": "python3 scripts/reconstruct_provenance.py --selftest",
+    "check:contract": "node scripts/check-api-contract.mjs",
+    "typecheck": "npx tsc -p workers/api/tsconfig.json --noEmit && cd apps/web && npx tsc -b",
+    "test:unit": "npm run test:api && npm run test:web",
+    "setup:ci": "npm ci --ignore-scripts && npm rebuild esbuild workerd"
   },
   "devDependencies": {
     "@percy/cli": "^1.31.11",

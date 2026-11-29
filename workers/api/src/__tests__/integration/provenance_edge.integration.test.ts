@@ -87,11 +87,19 @@ describe("3.1 pre-exposure independence", () => {
       return { id, h1: h1.status, prop: prop.status, err: prop.json?.error };
     }));
     const rows = await s.prov();
+    const proposals = await s.props();
     for (const o of outcomes) {
       expect(o.h1).toBe(200);
-      if (o.prop === 200) { // allowed only if H1 had been committed first: the export must show H1 not later than the exposure
+      if (o.prop === 200) {
         const r = rows.find((x) => x.item_id === o.id)!;
-        expect(r.first_ai_exposure_at >= r.h1_submitted_at, `${o.id}`).toBe(true);
+        // per unit: the proposal for this unit was generated only after this unit's own H1 existed
+        const prop = proposals.find((p: any) => p.item_id === o.id);
+        expect(prop, `${o.id}: proposal row`).toBeTruthy();
+        expect(String(prop.created_at) >= String(r.h1_submitted_at), `${o.id}: proposal before its own H1`).toBe(true);
+        // session-wide: an H1 committed after the participant's first exposure (possibly through ANOTHER unit in this race)
+        // must be reported as such, never as independent
+        const late = r.h1_submitted_at > r.first_ai_exposure_at;
+        expect(r.h1_independence, `${o.id}`).toBe(late ? "after_first_ai_exposure" : "before_first_ai_exposure");
       } else expect(o.err).toBe("h1_required");
     }
   });

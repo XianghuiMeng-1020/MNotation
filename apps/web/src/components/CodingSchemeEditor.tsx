@@ -109,7 +109,7 @@ export function CodingSchemeEditor({ value, onChange, readonly = false }: Props)
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1rem" }}>
         <h3 style={{ margin: 0 }}>{t("settings.scheme")}</h3>
         {!readonly && (
-          <button className="btn primary sm" onClick={startAdd}>{t("scheme.addCode")}</button>
+          <button className="btn primary sm" data-testid="scheme-add" onClick={startAdd}>{t("scheme.addCode")}</button>
         )}
       </div>
 
@@ -145,6 +145,7 @@ export function CodingSchemeEditor({ value, onChange, readonly = false }: Props)
               <label style={{ fontSize: "0.8rem", fontWeight: 500, display: "block", marginBottom: "0.25rem" }}>{t("scheme.code")} *</label>
               <input
                 className="input"
+                data-testid="scheme-code"
                 placeholder={t("scheme.codePlaceholder")}
                 value={draft.code}
                 onChange={(e) => setDraft((d) => ({ ...d, code: e.target.value }))}
@@ -165,6 +166,7 @@ export function CodingSchemeEditor({ value, onChange, readonly = false }: Props)
             <label style={{ fontSize: "0.8rem", fontWeight: 500, display: "block", marginBottom: "0.25rem" }}>{t("scheme.codeDescription")}</label>
             <textarea
               className="input"
+              data-testid="scheme-desc"
               placeholder={t("scheme.descPlaceholder")}
               value={draft.description}
               onChange={(e) => setDraft((d) => ({ ...d, description: e.target.value }))}
@@ -192,7 +194,7 @@ export function CodingSchemeEditor({ value, onChange, readonly = false }: Props)
             </div>
           </div>
           <div style={{ display: "flex", gap: "0.5rem" }}>
-            <button className="btn primary sm" onClick={commitEdit} disabled={!draft.code.trim()}>{t("common.save")}</button>
+            <button className="btn primary sm" data-testid="scheme-save" onClick={commitEdit} disabled={!draft.code.trim()}>{t("common.save")}</button>
             <button className="btn sm" onClick={() => setEditing(null)}>{t("common.cancel")}</button>
           </div>
         </div>

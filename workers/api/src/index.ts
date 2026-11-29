@@ -199,6 +199,14 @@ async function getCustomPromptCount(env: Env, projectId: string, itemId: string)
 
 app.get("/api/health", (c) => json(c, { status: "ok", time: nowIso() }));
 
+/** Cookie scope attributes. Over https (production: the web app and API live on different origins) the cookie must be
+ *  `SameSite=None; Secure`. Over plain http (local development / reviewer quick-start) browsers such as Safari/WebKit
+ *  silently drop `Secure` cookies, which made login appear to work but every later request fail with "unauthorized";
+ *  there the same-origin `Lax` form is used instead. */
+function cookieSite(url: string): string {
+  return new URL(url).protocol === "https:" ? "SameSite=None; Secure" : "SameSite=Lax";
+}
+
 // Cookie-based login (no Cloudflare Access needed)
 app.post("/api/auth/login", async (c) => {
   if (!c.env.AUTH_COOKIE_SECRET) {
@@ -221,7 +229,7 @@ app.post("/api/auth/login", async (c) => {
 
   const cookieVal = await createSessionCookieValue({ email, name: displayName, userId }, c.env);
   const headers = new Headers();
-  headers.set("Set-Cookie", `mnotation_user=${cookieVal}; Path=/; HttpOnly; SameSite=None; Secure; Max-Age=604800`);
+  headers.set("Set-Cookie", `mnotation_user=${cookieVal}; Path=/; HttpOnly; ${cookieSite(c.req.url)}; Max-Age=604800`);
   headers.set("Content-Type", "application/json");
   return new Response(JSON.stringify({ ok: true, user: { userId, email, displayName } }), { status: 200, headers });
 });
@@ -273,7 +281,7 @@ app.use("/api/projects/:id/*", async (c, next) => {
 app.get("/api/auth/me", async (c) => json(c, { user: getUser(c) }));
 app.post("/api/auth/logout", async (c) => {
   const headers = new Headers();
-  headers.set("Set-Cookie", "mnotation_user=; Path=/; HttpOnly; SameSite=None; Secure; Max-Age=0");
+  headers.set("Set-Cookie", `mnotation_user=; Path=/; HttpOnly; ${cookieSite(c.req.url)}; Max-Age=0`);
   headers.set("Content-Type", "application/json");
   return new Response(JSON.stringify({ ok: true }), { status: 200, headers });
 });

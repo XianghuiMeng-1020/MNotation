@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { ChunkingPreview, type ChunkConfig } from "../../components/ChunkingPreview";
 import { CodingSchemeEditor, type CodeLabel } from "../../components/CodingSchemeEditor";
 import { DataUploader } from "../../components/DataUploader";
-import { api } from "../../lib/api";
+import { api, describeApiError } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import type { ImportResult } from "../../../../../workers/api/src/importer";
 import { ImportGuide } from "../../components/ImportGuide";
@@ -14,17 +14,6 @@ const STEP_LABELS = [
   "wizard.step1", "wizard.step2", "wizard.step3", "wizard.step4",
   "wizard.step5", "wizard.step6", "wizard.step7", "wizard.step8"
 ] as const;
-
-/** Turn an API error (JSON text thrown by lib/api) into a single readable message. */
-function describeApiError(e: unknown): string {
-  const raw = e instanceof Error ? e.message : String(e);
-  try {
-    const j = JSON.parse(raw);
-    if (j?.message) return String(j.message);
-    if (j?.error) return String(j.error);
-  } catch { /* not JSON */ }
-  return raw.slice(0, 300);
-}
 
 export function CreateProjectPage() {
   const { t } = useI18n();
@@ -166,7 +155,7 @@ export function CreateProjectPage() {
           <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
             <div>
               <label style={{ fontWeight: 500, display: "block", marginBottom: "0.3rem" }}>{t("wizard.projectName")} *</label>
-              <input className="input" placeholder={t("wizard.projectNamePlaceholder")} value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+              <input data-testid="wiz-name" className="input" placeholder={t("wizard.projectNamePlaceholder")} value={name} onChange={(e) => setName(e.target.value)} autoFocus />
             </div>
             <div>
               <label style={{ fontWeight: 500, display: "block", marginBottom: "0.3rem" }}>{t("wizard.projectDescription")}</label>
@@ -185,6 +174,7 @@ export function CreateProjectPage() {
               <button
                 key={opt.value}
                 type="button"
+                data-testid={`wiz-type-${opt.value}`}
                 onClick={() => setDataType(opt.value)}
                 aria-pressed={dataType === opt.value}
                 style={{
@@ -323,6 +313,7 @@ export function CreateProjectPage() {
         {step < TOTAL_STEPS ? (
           <button
             className="btn primary"
+            data-testid="wiz-next"
             onClick={() => setStep((s) => Math.min(TOTAL_STEPS, s + 1))}
             disabled={!canNext()}
           >
@@ -331,6 +322,7 @@ export function CreateProjectPage() {
         ) : (
           <button
             className="btn primary"
+            data-testid="wiz-create"
             onClick={create}
             disabled={creating || !name.trim()}
           >
