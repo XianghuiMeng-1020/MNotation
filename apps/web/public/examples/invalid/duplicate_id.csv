@@ -1,0 +1,4 @@
+id,text
+a1,"First record."
+a2,"Second record."
+a1,"Third record reuses an id."

@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "private": true,
   "workspaces": [
-    "apps/web"
+    "apps/web",
+    "workers/api"
   ],
   "scripts": {
     "dev:web": "npm --prefix apps/web run dev",
@@ -17,7 +18,8 @@
     "test:e2e": "node scripts/e2e_full_test.mjs",
     "test:playwright": "playwright test",
     "test:percy": "percy exec -- playwright test tests/e2e/smoke.spec.ts",
-    "test:api": "vitest run --config workers/api/vitest.config.ts"
+    "test:api": "vitest run --config workers/api/vitest.config.ts",
+    "test:integration": "node scripts/run-integration.mjs"
   },
   "devDependencies": {
     "@percy/cli": "^1.31.11",

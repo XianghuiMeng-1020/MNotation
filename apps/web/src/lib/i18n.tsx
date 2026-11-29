@@ -5,6 +5,7 @@ import { labelingLocalePack } from "./locales/labeling";
 import { adminLocalePack } from "./locales/admin";
 import { irrLocalePack } from "./locales/irr";
 import { chatLocalePack } from "./locales/chat";
+import { importLocalePack } from "./locales/import";
 
 export type Locale = "zh-Hans" | "zh-Hant" | "en";
 
@@ -452,6 +453,8 @@ const messages: Record<Locale, Dict> = {
     "labeling.phase.active": "主动学习",
     "labeling.phase.conflict_resolution": "冲突解决",
     "labeling.undo": "撤销",
+    "labeling.submit": "提交",
+    "labeling.keyboardHint": "按 1-9 快速选择",
     "llm.title": "LLM 辅助标注",
     "llm.customPlaceholder": "输入自定义提示词…",
     "llm.run": "运行 LLM",
@@ -505,6 +508,9 @@ const messages: Record<Locale, Dict> = {
     "settings.title": "项目设置",
     "settings.general": "基本信息",
     "settings.team": "团队",
+    "settings.teamEmpty": "暂无团队成员",
+    "settings.inviteEmail": "邮箱",
+    "settings.inviteAdd": "添加成员",
     "settings.scheme": "编码方案",
     "settings.config": "配置",
     "settings.prompts": "提示词",
@@ -606,6 +612,7 @@ const messages: Record<Locale, Dict> = {
     "export.done": "导出完成",
     "export.cancel": "取消下载",
     "export.cancelled": "已取消下载",
+    "export.estimatedSize": "预计大小",
     "llm.mode.prompt1": "提示词 1",
     "llm.mode.prompt2": "提示词 2",
     "llm.mode.custom": "自定义",
@@ -615,7 +622,12 @@ const messages: Record<Locale, Dict> = {
     "projects.searchPlaceholder": "搜索项目名称或描述",
     "projects.noSearchResults": "没有匹配的项目",
     "ranking.moveUp": "上移",
-    "ranking.moveDown": "下移"
+    "ranking.moveDown": "下移",
+    "notifications.title": "通知",
+    "notifications.empty": "暂无通知",
+    "notifications.markAllRead": "全部标为已读",
+    "auth.role.coder": "编码者",
+    "auth.role.owner": "创建者"
   },
   "zh-Hant": {
     "lang.label": "語言",
@@ -1052,6 +1064,8 @@ const messages: Record<Locale, Dict> = {
     "labeling.phase.active": "主動學習",
     "labeling.phase.conflict_resolution": "衝突解決",
     "labeling.undo": "撤銷",
+    "labeling.submit": "提交",
+    "labeling.keyboardHint": "按 1-9 快速選擇",
     "llm.title": "LLM 輔助標註",
     "llm.customPlaceholder": "輸入自訂提示詞…",
     "llm.run": "運行 LLM",
@@ -1105,6 +1119,9 @@ const messages: Record<Locale, Dict> = {
     "settings.title": "項目設置",
     "settings.general": "基本信息",
     "settings.team": "團隊",
+    "settings.teamEmpty": "暫無團隊成員",
+    "settings.inviteEmail": "郵箱",
+    "settings.inviteAdd": "添加成員",
     "settings.scheme": "編碼方案",
     "settings.config": "配置",
     "settings.prompts": "提示詞",
@@ -1206,6 +1223,7 @@ const messages: Record<Locale, Dict> = {
     "export.done": "匯出完成",
     "export.cancel": "取消下載",
     "export.cancelled": "已取消下載",
+    "export.estimatedSize": "預計大小",
     "llm.mode.prompt1": "提示詞 1",
     "llm.mode.prompt2": "提示詞 2",
     "llm.mode.custom": "自訂",
@@ -1215,7 +1233,12 @@ const messages: Record<Locale, Dict> = {
     "projects.searchPlaceholder": "搜尋專案名稱或描述",
     "projects.noSearchResults": "沒有符合條件的專案",
     "ranking.moveUp": "上移",
-    "ranking.moveDown": "下移"
+    "ranking.moveDown": "下移",
+    "notifications.title": "通知",
+    "notifications.empty": "暫無通知",
+    "notifications.markAllRead": "全部標為已讀",
+    "auth.role.coder": "編碼者",
+    "auth.role.owner": "創建者"
   },
   en: {
     "lang.label": "Language",
@@ -1652,6 +1675,8 @@ const messages: Record<Locale, Dict> = {
     "labeling.phase.active": "Active Learning",
     "labeling.phase.conflict_resolution": "Conflict Resolution",
     "labeling.undo": "Undo",
+    "labeling.submit": "Submit",
+    "labeling.keyboardHint": "Press 1-9 to quickly select",
     "llm.title": "LLM-Assisted Labeling",
     "llm.customPlaceholder": "Enter custom prompt…",
     "llm.run": "Run LLM",
@@ -1705,6 +1730,9 @@ const messages: Record<Locale, Dict> = {
     "settings.title": "Project Settings",
     "settings.general": "General",
     "settings.team": "Team",
+    "settings.teamEmpty": "No team members yet",
+    "settings.inviteEmail": "Email",
+    "settings.inviteAdd": "Add Member",
     "settings.scheme": "Coding Scheme",
     "settings.config": "Config",
     "settings.prompts": "Prompts",
@@ -1806,6 +1834,7 @@ const messages: Record<Locale, Dict> = {
     "export.done": "Export complete",
     "export.cancel": "Cancel download",
     "export.cancelled": "Download cancelled",
+    "export.estimatedSize": "Estimated size",
     "llm.mode.prompt1": "Prompt 1",
     "llm.mode.prompt2": "Prompt 2",
     "llm.mode.custom": "Custom",
@@ -1815,11 +1844,16 @@ const messages: Record<Locale, Dict> = {
     "projects.searchPlaceholder": "Search project name or description",
     "projects.noSearchResults": "No matching projects",
     "ranking.moveUp": "Move up",
-    "ranking.moveDown": "Move down"
+    "ranking.moveDown": "Move down",
+    "notifications.title": "Notifications",
+    "notifications.empty": "No notifications",
+    "notifications.markAllRead": "Mark all as read",
+    "auth.role.coder": "Coder",
+    "auth.role.owner": "Owner"
   }
 };
 
-for (const pack of [commonLocalePack, projectsLocalePack, labelingLocalePack, adminLocalePack, irrLocalePack, chatLocalePack]) {
+for (const pack of [commonLocalePack, projectsLocalePack, labelingLocalePack, adminLocalePack, irrLocalePack, chatLocalePack, importLocalePack]) {
   Object.assign(messages["zh-Hans"], pack["zh-Hans"]);
   Object.assign(messages["zh-Hant"], pack["zh-Hant"]);
   Object.assign(messages.en, pack.en);

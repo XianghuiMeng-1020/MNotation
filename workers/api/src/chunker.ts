@@ -18,7 +18,7 @@ export type ParsedData = {
 };
 
 function splitSentences(text: string) {
-  return text.split(/(?<=[.!?])\s+/).filter(Boolean);
+  return text.split(/(?<=[.!?])\s+|(?<=[。！？])/).map((x) => x.trim()).filter(Boolean);
 }
 
 export function chunkData(parsed: ParsedData, cfg: ChunkConfig) {

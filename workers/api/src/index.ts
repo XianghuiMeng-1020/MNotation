@@ -1,11 +1,11 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import type { Env } from "./types";
 import { requireAuth, getUser, createSessionCookieValue } from "./auth";
 import { json, nowIso, parseJsonSafe, uid } from "./utils";
 import { createProject, getActiveScheme, assertProjectMember } from "./db";
 import { chunkData } from "./chunker";
-import { parseFileByFormat } from "./fileParser";
+import { parseImport, base64ToBytes, bytesToBase64, sanitizeFilename, MAX_UPLOAD_BYTES, type ImportIssue } from "./importer";
 import { runLlmWithFallback, pingLlm, suggestCodebookFromSamples } from "./llm";
 import { buildIrrSummary } from "./irr";
 import {
@@ -20,7 +20,7 @@ import { StatsHub } from "./statsHub";
 import { QwenRateLimiter } from "./qwenRateLimiter";
 import { AlRunner } from "./alRunner";
 import { ChatHub } from "./chatHub";
-import { buildLabelsArrowIpcBytes, buildLabelsParquetBytes, normalizeExportRow } from "./parquetExport";
+import { normalizeExportRow } from "./exportUtils";
 import { backupAllD1TablesToR2 } from "./d1Backup";
 import { buildRefiQdaXml, runSurveyImport } from "./surveyImport";
 
@@ -251,17 +251,27 @@ app.post("/api/auth/logout", async (c) => {
   return new Response(JSON.stringify({ ok: true }), { status: 200, headers });
 });
 
+/** Find the user row for an email (users.email is UNIQUE), creating a placeholder `email:<addr>` row if needed. */
+async function ensureUserForEmail(env: Env, rawEmail: string): Promise<string> {
+  const email = String(rawEmail).trim().toLowerCase();
+  const existing = await env.DB.prepare("SELECT user_id FROM users WHERE email=? LIMIT 1").bind(email).first<{ user_id: string }>();
+  if (existing) return existing.user_id;
+  const userId = `email:${email}`;
+  await env.DB.prepare("INSERT INTO users(user_id,email,display_name,created_at,last_active_at) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING")
+    .bind(userId, email, email.split("@")[0], nowIso(), nowIso()).run();
+  return userId;
+}
+
 app.post("/api/projects", async (c) => {
   const user = getUser(c);
   const body = await c.req.json<any>();
   const projectId = await createProject(c.env, body, user.userId);
   const emails: string[] = Array.isArray(body.invite_emails) ? body.invite_emails : [];
   for (const email of emails.slice(0, 9)) {
-    const uidLike = `email:${email.toLowerCase()}`;
-    await c.env.DB.batch([
-      c.env.DB.prepare("INSERT INTO users(user_id,email,display_name,created_at,last_active_at) VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO NOTHING").bind(uidLike, email, email.split("@")[0], nowIso(), nowIso()),
-      c.env.DB.prepare("INSERT INTO project_members(project_id,user_id,role,joined_at) VALUES(?,?,?,?) ON CONFLICT(project_id,user_id) DO NOTHING").bind(projectId, uidLike, "coder", nowIso())
-    ]);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email).trim())) continue;
+    const inviteeId = await ensureUserForEmail(c.env, email);
+    await c.env.DB.prepare("INSERT INTO project_members(project_id,user_id,role,joined_at) VALUES(?,?,?,?) ON CONFLICT(project_id,user_id) DO NOTHING")
+      .bind(projectId, inviteeId, "coder", nowIso()).run();
   }
   return json(c, { project_id: projectId });
 });
@@ -269,7 +279,13 @@ app.post("/api/projects", async (c) => {
 app.get("/api/projects", async (c) => {
   const user = getUser(c);
   const rows = await c.env.DB.prepare(
-    "SELECT p.* FROM projects p INNER JOIN project_members m ON p.project_id=m.project_id WHERE m.user_id=? ORDER BY p.created_at DESC"
+    `SELECT p.*,
+      (SELECT COUNT(*) FROM project_members pm2 WHERE pm2.project_id=p.project_id) AS member_count,
+      (SELECT COUNT(*) FROM data_items di WHERE di.project_id=p.project_id) AS item_count
+    FROM projects p
+    INNER JOIN project_members m ON p.project_id=m.project_id
+    WHERE m.user_id=?
+    ORDER BY p.created_at DESC`
   ).bind(user.userId).all();
   return json(c, { projects: rows.results ?? [] });
 });
@@ -319,18 +335,20 @@ app.post("/api/projects/:id/members", async (c) => {
   if (!email) return json(c, { error: "email required" }, 400);
   const denied = await memberGuard(c, projectId);
   if (denied) return denied;
-  const userId = `email:${email}`;
-  await c.env.DB.batch([
-    c.env.DB.prepare("INSERT INTO users(user_id,email,display_name,created_at,last_active_at) VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO NOTHING").bind(userId, email, email.split("@")[0], nowIso(), nowIso()),
-    c.env.DB.prepare(
-      "INSERT INTO project_members(project_id,user_id,role,joined_at) VALUES(?,?,?,?) ON CONFLICT(project_id,user_id) DO UPDATE SET role=excluded.role"
-    ).bind(
-      projectId,
-      userId,
-      ["coder", "reviewer", "guest", "admin"].includes(String(body.role ?? "")) ? String(body.role) : "coder",
-      nowIso()
-    )
-  ]);
+  const actorRole = await getMemberRole(c.env, projectId, getUser(c).userId);
+  if (actorRole !== "owner" && actorRole !== "admin") {
+    return json(c, { error: "forbidden_role", message: "Only project owners and admins can add members." }, 403);
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json(c, { error: "invalid_email" }, 400);
+  const userId = await ensureUserForEmail(c.env, email);
+  await c.env.DB.prepare(
+    "INSERT INTO project_members(project_id,user_id,role,joined_at) VALUES(?,?,?,?) ON CONFLICT(project_id,user_id) DO UPDATE SET role=CASE WHEN project_members.role='owner' THEN 'owner' ELSE excluded.role END"
+  ).bind(
+    projectId,
+    userId,
+    ["coder", "reviewer", "guest", "admin"].includes(String(body.role ?? "")) ? String(body.role) : "coder",
+    nowIso()
+  ).run();
   // Notify existing members
   const existing = await c.env.DB.prepare("SELECT user_id FROM project_members WHERE project_id=? AND user_id!=?").bind(projectId, userId).all<{ user_id: string }>();
   c.executionCtx.waitUntil(notifyMemberJoined(c.env, projectId, email, (existing.results ?? []).map((m) => m.user_id)));
@@ -361,90 +379,149 @@ app.get("/api/projects/:id/members", async (c) => {
   return json(c, { members: rows.results ?? [] });
 });
 
+const D1_FALLBACK_MAX_BYTES = 700 * 1024;
+const CHUNK_MODES = new Set(["row_per_item", "dialogue_turns", "paragraphs", "sentences", "sliding_window", "custom_delimiter"]);
+
+async function loadDatasetBytes(c: Context<{ Bindings: Env }>, projectId: string, ds: any): Promise<Uint8Array | null> {
+  if (c.env.UPLOADS) {
+    const obj = await c.env.UPLOADS.get(ds.r2_key);
+    return obj ? new Uint8Array(await obj.arrayBuffer()) : null;
+  }
+  const row = await c.env.DB.prepare("SELECT value FROM config WHERE project_id=? AND key=?")
+    .bind(projectId, `dataset_content_b64:${ds.dataset_id}`).first<any>();
+  return row?.value ? base64ToBytes(row.value) : null;
+}
+
+function importErrorResponse(c: any, status: number, parsed: { issues: ImportIssue[]; columns?: string[] }, message?: string) {
+  const errors = parsed.issues.filter((i) => i.severity === "error");
+  return json(c, {
+    error: "import_validation_failed",
+    message: message ?? errors[0]?.message ?? "The file could not be imported.",
+    issues: parsed.issues,
+    columns: parsed.columns ?? []
+  }, status);
+}
+
 app.post("/api/projects/:id/datasets/upload", async (c) => {
   const projectId = c.req.param("id");
-  const denied = await memberGuard(c, projectId);
-  if (denied) return denied;
+  const role = await getMemberRole(c.env, projectId, getUser(c).userId);
+  if (role !== "owner" && role !== "admin") return json(c, { error: "forbidden_role", message: "Only project owners and admins can upload data." }, 403);
   const body = await readJsonBody<any>(c);
-  if (!body) return json(c, { error: "invalid_json" }, 400);
-  const missing = requireFields(body, ["filename", "file_format", "content_base64"]);
-  if (missing) return json(c, { error: "missing_field", field: missing }, 400);
-  const maxBase64Chars = Math.floor((10 * 1024 * 1024 * 4) / 3);
+  if (!body) return json(c, { error: "invalid_json", message: "The upload request body was not valid JSON." }, 400);
+  const missing = ["filename", "file_format"].find((f) => !body[f]) ?? (typeof body.content_base64 === "string" ? null : "content_base64");
+  if (missing) return json(c, { error: "missing_field", field: missing, message: `Missing required field "${missing}".` }, 400);
+  const maxBase64Chars = Math.floor((MAX_UPLOAD_BYTES * 4) / 3) + 8;
   if (String(body.content_base64).length > maxBase64Chars) {
-    return json(c, { error: "payload_too_large", max_bytes: 10 * 1024 * 1024 }, 413);
+    return json(c, { error: "payload_too_large", message: `The file exceeds the ${MAX_UPLOAD_BYTES / 1048576} MB limit.`, max_bytes: MAX_UPLOAD_BYTES }, 413);
   }
+  const bytes = base64ToBytes(String(body.content_base64));
+  if (!bytes) return json(c, { error: "invalid_base64", message: "The file content could not be decoded. Please re-select the file and try again." }, 400);
+  const filename = sanitizeFilename(body.filename);
+  const fileFormat = String(body.file_format).toLowerCase().replace(/^\./, "");
+  const parsed = parseImport(fileFormat, bytes, {});
+  // Fatal structural problems (not column-configuration problems) reject the upload outright.
+  const fatal = parsed.issues.filter((i) => i.severity === "error" && !["TEXT_COLUMN_NOT_FOUND", "ID_COLUMN_NOT_FOUND", "SPEAKER_COLUMN_NOT_FOUND"].includes(i.code));
+  if (fatal.length > 0) return importErrorResponse(c, 422, parsed);
   const datasetId = uid("ds_");
-  const key = `${projectId}/${datasetId}/${body.filename ?? "dataset.txt"}`;
-  const text = body.content_base64 ? atob(body.content_base64) : "";
+  const key = `${projectId}/${datasetId}/${filename}`;
   if (c.env.UPLOADS) {
-    await c.env.UPLOADS.put(key, text);
+    await c.env.UPLOADS.put(key, bytes);
   } else {
-    // R2 not enabled: store content inline in D1 as a fallback (limited to ~50KB)
-    await c.env.DB.prepare("INSERT INTO config(project_id,key,value,updated_at) VALUES(?,?,?,?) ON CONFLICT(project_id,key) DO UPDATE SET value=excluded.value").bind(projectId, `dataset_content:${datasetId}`, text.slice(0, 50000), nowIso()).run();
+    if (bytes.length > D1_FALLBACK_MAX_BYTES) {
+      return json(c, { error: "storage_unavailable", message: `File storage (R2) is not enabled on this deployment, and files above ${D1_FALLBACK_MAX_BYTES / 1024} KB cannot be stored without it. See DEPLOYMENT.md.` }, 507);
+    }
+    await c.env.DB.prepare("INSERT INTO config(project_id,key,value,updated_at) VALUES(?,?,?,?) ON CONFLICT(project_id,key) DO UPDATE SET value=excluded.value")
+      .bind(projectId, `dataset_content_b64:${datasetId}`, bytesToBase64(bytes), nowIso()).run();
   }
   await c.env.DB.prepare(
     "INSERT INTO datasets(dataset_id,project_id,filename,file_format,r2_key,row_count,chunk_config_json,status,uploaded_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)"
-  ).bind(datasetId, projectId, body.filename ?? "dataset.txt", body.file_format ?? "txt", key, 0, "{}", "uploaded", getUser(c).userId, nowIso()).run();
-  return json(c, { dataset_id: datasetId });
+  ).bind(datasetId, projectId, filename, fileFormat, key, parsed.stats.records, "{}", "uploaded", getUser(c).userId, nowIso()).run();
+  return json(c, {
+    dataset_id: datasetId,
+    format: fileFormat,
+    columns: parsed.columns,
+    text_column: parsed.textColumn,
+    records: parsed.stats.records,
+    preview: parsed.rows.slice(0, 20),
+    issues: parsed.issues
+  });
 });
 
 app.post("/api/projects/:id/datasets/:datasetId/preview", async (c) => {
   const projectId = c.req.param("id");
   const datasetId = c.req.param("datasetId");
-  const denied = await memberGuard(c, projectId);
-  if (denied) return denied;
   const ds = await c.env.DB.prepare("SELECT * FROM datasets WHERE dataset_id=? AND project_id=?").bind(datasetId, projectId).first<any>();
   if (!ds) return json(c, { error: "dataset_not_found" }, 404);
-  let text = "";
-  if (c.env.UPLOADS) {
-    const obj = await c.env.UPLOADS.get(ds.r2_key);
-    if (!obj) return json(c, { error: "missing_r2_object" }, 404);
-    text = await obj.text();
-  } else {
-    const row = await c.env.DB.prepare("SELECT value FROM config WHERE project_id=? AND key=?").bind(projectId, `dataset_content:${datasetId}`).first<any>();
-    text = row?.value ?? "";
-  }
-  const bytes = new TextEncoder().encode(text).buffer;
-  const parsed = await parseFileByFormat(ds.file_format, bytes);
-  return json(c, { columns: parsed.columns, preview: parsed.rows.slice(0, 20) });
+  const bytes = await loadDatasetBytes(c, projectId, ds);
+  if (!bytes) return json(c, { error: "dataset_content_missing", message: "The stored file could not be found. Please upload it again." }, 404);
+  const cfg = parseJsonSafe<any>(ds.chunk_config_json, {});
+  const parsed = parseImport(ds.file_format, bytes, { textColumn: cfg.text_column, idColumn: cfg.id_column, speakerColumn: cfg.speaker_column, mode: cfg.mode });
+  return json(c, { columns: parsed.columns, text_column: parsed.textColumn, records: parsed.stats.records, preview: parsed.rows.slice(0, 20), issues: parsed.issues });
 });
 
 app.post("/api/projects/:id/datasets/:datasetId/configure", async (c) => {
-  const body = await c.req.json<any>();
-  await c.env.DB.prepare("UPDATE datasets SET chunk_config_json=? WHERE dataset_id=? AND project_id=?").bind(JSON.stringify(body), c.req.param("datasetId"), c.req.param("id")).run();
+  const projectId = c.req.param("id");
+  const role = await getMemberRole(c.env, projectId, getUser(c).userId);
+  if (role !== "owner" && role !== "admin") return json(c, { error: "forbidden_role" }, 403);
+  const body = await readJsonBody<any>(c);
+  if (!body || typeof body !== "object") return json(c, { error: "invalid_json", message: "Configuration must be a JSON object." }, 400);
+  const mode = body.mode ?? "row_per_item";
+  if (!CHUNK_MODES.has(mode)) return json(c, { error: "invalid_config", field: "mode", message: `Unknown chunking mode "${mode}". Allowed: ${[...CHUNK_MODES].join(", ")}.` }, 400);
+  if (mode === "custom_delimiter" && body.custom_delimiter) {
+    try { new RegExp(String(body.custom_delimiter)); } catch { return json(c, { error: "invalid_config", field: "custom_delimiter", message: "The custom delimiter is not a valid regular expression." }, 400); }
+    if (String(body.custom_delimiter).length > 100) return json(c, { error: "invalid_config", field: "custom_delimiter", message: "The custom delimiter is too long (max 100 characters)." }, 400);
+  }
+  const res = await c.env.DB.prepare("UPDATE datasets SET chunk_config_json=? WHERE dataset_id=? AND project_id=?")
+    .bind(JSON.stringify(body), c.req.param("datasetId"), projectId).run();
+  if ((res.meta?.changes ?? 0) === 0) return json(c, { error: "dataset_not_found" }, 404);
   return json(c, { ok: true });
 });
 
 app.post("/api/projects/:id/datasets/:datasetId/process", async (c) => {
   const projectId = c.req.param("id");
   const datasetId = c.req.param("datasetId");
+  const role = await getMemberRole(c.env, projectId, getUser(c).userId);
+  if (role !== "owner" && role !== "admin") return json(c, { error: "forbidden_role" }, 403);
   const ds = await c.env.DB.prepare("SELECT * FROM datasets WHERE dataset_id=? AND project_id=?").bind(datasetId, projectId).first<any>();
   if (!ds) return json(c, { error: "dataset_not_found" }, 404);
-  let text2 = "";
-  if (c.env.UPLOADS) {
-    const obj = await c.env.UPLOADS.get(ds.r2_key);
-    if (!obj) return json(c, { error: "missing_r2_object" }, 404);
-    text2 = await obj.text();
-  } else {
-    const row = await c.env.DB.prepare("SELECT value FROM config WHERE project_id=? AND key=?").bind(projectId, `dataset_content:${datasetId}`).first<any>();
-    text2 = row?.value ?? "";
+  const bytes = await loadDatasetBytes(c, projectId, ds);
+  if (!bytes) return json(c, { error: "dataset_content_missing", message: "The stored file could not be found. Please upload it again." }, 404);
+  const cfg = parseJsonSafe<any>(ds.chunk_config_json, { mode: "row_per_item" });
+  const parsed = parseImport(ds.file_format, bytes, { textColumn: cfg.text_column, idColumn: cfg.id_column, speakerColumn: cfg.speaker_column, mode: cfg.mode });
+  if (!parsed.ok) {
+    await c.env.DB.prepare("UPDATE datasets SET status='error', error_message=? WHERE dataset_id=?").bind(parsed.issues.find((i) => i.severity === "error")?.message ?? "invalid", datasetId).run();
+    return importErrorResponse(c, 422, parsed);
   }
-  const bytes = new TextEncoder().encode(text2).buffer;
-  const parsed = await parseFileByFormat(ds.file_format, bytes);
-  const cfg = parseJsonSafe(ds.chunk_config_json, { mode: "row_per_item" });
-  const chunks = chunkData(parsed, cfg as any);
-  await c.env.DB.prepare("DELETE FROM data_items WHERE project_id=? AND dataset_id=?").bind(projectId, datasetId).run();
-  const BATCH_SIZE = 100;
-  for (let i = 0; i < chunks.length; i += BATCH_SIZE) {
-    const ops = chunks.slice(i, i + BATCH_SIZE).map((chunk) =>
-      c.env.DB.prepare(
-        "INSERT INTO data_items(item_id,dataset_id,project_id,ordering,content_text,context_json,meta_json,source_row,chunk_index,parent_doc_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
-      ).bind(uid("itm_"), datasetId, projectId, chunk.ordering, chunk.content_text, JSON.stringify(chunk.context_json ?? {}), "{}", null, chunk.ordering, null, nowIso())
-    );
-    await c.env.DB.batch(ops);
+  const chunks = chunkData({ columns: parsed.columns, rows: parsed.rows }, { ...cfg, text_column: cfg.text_column ?? parsed.textColumn ?? undefined });
+  if (chunks.length === 0) {
+    return importErrorResponse(c, 422, { issues: [...parsed.issues, { severity: "error", code: "NO_ITEMS", message: `The chosen chunking mode "${cfg.mode ?? "row_per_item"}" produced no text items from this file.`, hint: "Try mode row_per_item, or check that the text column is not empty." }], columns: parsed.columns });
   }
-  await c.env.DB.prepare("UPDATE datasets SET row_count=?, status='ready' WHERE dataset_id=?").bind(chunks.length, datasetId).run();
-  return json(c, { ok: true, count: chunks.length });
+  const inUse = await c.env.DB.prepare(
+    "SELECT (SELECT COUNT(*) FROM manual_labels ml JOIN data_items di ON di.item_id=ml.item_id WHERE di.project_id=? AND di.dataset_id=?) + (SELECT COUNT(*) FROM llm_labels ll JOIN data_items di ON di.item_id=ll.item_id WHERE di.project_id=? AND di.dataset_id=?) AS n"
+  ).bind(projectId, datasetId, projectId, datasetId).first<any>();
+  if (Number(inUse?.n ?? 0) > 0) {
+    return json(c, { error: "dataset_in_use", message: "This dataset already has coding records. Re-processing would orphan them, so it is blocked. Upload the data as a new dataset instead." }, 409);
+  }
+  // Replace this dataset's items only after the new ones are known to be good; a failure mid-way
+  // leaves the dataset flagged 'error' rather than silently half-imported.
+  const now = nowIso();
+  const stmts: D1PreparedStatement[] = [c.env.DB.prepare("DELETE FROM data_items WHERE project_id=? AND dataset_id=?").bind(projectId, datasetId)];
+  const base = Number((await c.env.DB.prepare("SELECT COALESCE(MAX(ordering),0) AS m FROM data_items WHERE project_id=? AND dataset_id<>?").bind(projectId, datasetId).first<any>())?.m ?? 0);
+  chunks.forEach((chunk) => {
+    stmts.push(c.env.DB.prepare(
+      "INSERT INTO data_items(item_id,dataset_id,project_id,ordering,content_text,context_json,meta_json,source_row,chunk_index,parent_doc_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
+    ).bind(uid("itm_"), datasetId, projectId, base + chunk.ordering, chunk.content_text, JSON.stringify(chunk.context_json ?? {}), "{}", null, chunk.ordering, null, now));
+  });
+  try {
+    const BATCH = 100;
+    for (let i = 0; i < stmts.length; i += BATCH) await c.env.DB.batch(stmts.slice(i, i + BATCH));
+    await c.env.DB.prepare("UPDATE datasets SET row_count=?, status='ready', error_message=NULL WHERE dataset_id=?").bind(chunks.length, datasetId).run();
+  } catch (e) {
+    console.error("process dataset failed", e);
+    await c.env.DB.prepare("UPDATE datasets SET status='error', error_message='database_write_failed' WHERE dataset_id=?").bind(datasetId).run();
+    return json(c, { error: "database_write_failed", message: "Saving the items failed. No partial import was marked ready; please retry." }, 500);
+  }
+  return json(c, { ok: true, count: chunks.length, issues: parsed.issues });
 });
 
 app.get("/api/projects/:id/datasets", async (c) => {
@@ -1403,6 +1480,45 @@ app.get("/api/projects/:id/export", async (c) => {
     paging: { cursor, limit, next_cursor: paging.nextCursor, has_more: paging.hasMore }
   };
   if (format === "json") return json(c, payload);
+  if (format === "csv" || format === "xlsx") {
+    // Build a flat label-centric CSV (manual + LLM labels joined with item text)
+    const itemMap = new Map<string, string>(
+      dataItemsRows.map(({ item_id, content_text }: any) => [item_id, content_text ?? ""])
+    );
+    const csvEscape = (v: unknown) => {
+      const s = String(v ?? "");
+      return s.includes(",") || s.includes('"') || s.includes("\n")
+        ? `"${s.replaceAll('"', '""')}"`
+        : s;
+    };
+    const headers = ["label_kind", "item_id", "user_id", "phase", "label", "llm_mode", "created_at", "item_text"];
+    const rows: string[] = [headers.join(",")];
+    for (const r of manualLabelsRows as any[]) {
+      rows.push([
+        "manual",
+        r.item_id, r.user_id, r.phase, r.label, "",
+        r.created_at, itemMap.get(r.item_id) ?? ""
+      ].map(csvEscape).join(","));
+    }
+    for (const r of llmLabelsRows as any[]) {
+      rows.push([
+        "llm",
+        r.item_id, r.accepted_by ?? "", r.phase, r.accepted_label ?? r.predicted_label, r.mode,
+        r.created_at, itemMap.get(r.item_id) ?? ""
+      ].map(csvEscape).join(","));
+    }
+    const csvText = rows.join("\n");
+    const ext = format === "xlsx" ? "xlsx" : "csv";
+    const mimeType = format === "xlsx"
+      ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      : "text/csv; charset=utf-8";
+    return new Response(csvText, {
+      headers: {
+        "content-type": mimeType,
+        "content-disposition": `attachment; filename="${projectId}-labels.${ext}"`
+      }
+    });
+  }
   if (format === "jsonl" || format === "jsonlines") {
     const strip = (r: any) => {
       const { rowid: _r, ...rest } = r;
@@ -1451,8 +1567,9 @@ app.get("/api/projects/:id/export", async (c) => {
     ];
     const comp =
       format === "parquet-zstd" || c.req.query("compression") === "zstd" ? "zstd" : "snappy";
+    const { buildLabelsParquetBytes } = await import("./parquetExport");
     const bytes = buildLabelsParquetBytes(labelRows, comp);
-    return new Response(bytes, {
+    return new Response(bytes as unknown as BodyInit, {
       headers: {
         "content-type": "application/vnd.apache.parquet",
         "content-disposition": `attachment; filename="${projectId}-labels.parquet"`
@@ -1468,8 +1585,9 @@ app.get("/api/projects/:id/export", async (c) => {
       ...manualLabelsRows.map((r: any) => normalizeExportRow({ label_kind: "manual", ...strip(r) })),
       ...llmLabelsRows.map((r: any) => normalizeExportRow({ label_kind: "llm", ...strip(r) }))
     ];
+    const { buildLabelsArrowIpcBytes } = await import("./parquetExport");
     const bytes = buildLabelsArrowIpcBytes(labelRows);
-    return new Response(bytes, {
+    return new Response(bytes as unknown as BodyInit, {
       headers: {
         "content-type": "application/vnd.apache.arrow.stream",
         "content-disposition": `attachment; filename="${projectId}-labels.arrow"`

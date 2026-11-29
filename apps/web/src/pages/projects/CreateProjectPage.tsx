@@ -5,6 +5,8 @@ import { CodingSchemeEditor, type CodeLabel } from "../../components/CodingSchem
 import { DataUploader } from "../../components/DataUploader";
 import { api } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
+import type { ImportResult } from "../../../../../workers/api/src/importer";
+import { ImportGuide } from "../../components/ImportGuide";
 
 const TOTAL_STEPS = 8;
 
@@ -12,6 +14,17 @@ const STEP_LABELS = [
   "wizard.step1", "wizard.step2", "wizard.step3", "wizard.step4",
   "wizard.step5", "wizard.step6", "wizard.step7", "wizard.step8"
 ] as const;
+
+/** Turn an API error (JSON text thrown by lib/api) into a single readable message. */
+function describeApiError(e: unknown): string {
+  const raw = e instanceof Error ? e.message : String(e);
+  try {
+    const j = JSON.parse(raw);
+    if (j?.message) return String(j.message);
+    if (j?.error) return String(j.error);
+  } catch { /* not JSON */ }
+  return raw.slice(0, 300);
+}
 
 export function CreateProjectPage() {
   const { t } = useI18n();
@@ -36,60 +49,21 @@ export function CreateProjectPage() {
   const [previewCols, setPreviewCols] = useState<string[]>([]);
   const [previewRows, setPreviewRows] = useState<Record<string, string>[]>([]);
 
-  const buildLocalPreview = async (file: File, format: string) => {
-    try {
-      const text = await file.text();
-      if (format === "csv") {
-        const lines = text.split(/\r?\n/).filter(Boolean).slice(0, 21);
-        if (lines.length === 0) return;
-        const headers = lines[0].split(",").map((h) => h.trim().replace(/^"|"$/g, ""));
-        const rows = lines.slice(1).map((line) => {
-          const values = line.split(",").map((v) => v.trim().replace(/^"|"$/g, ""));
-          return Object.fromEntries(headers.map((h, idx) => [h, values[idx] ?? ""]));
-        });
-        setPreviewCols(headers);
-        setPreviewRows(rows);
-        return;
-      }
-
-      if (format === "jsonl") {
-        const lines = text.split(/\r?\n/).filter(Boolean).slice(0, 20);
-        const rows = lines.map((line) => JSON.parse(line));
-        const cols = Array.from(new Set(rows.flatMap((r) => Object.keys(r))));
-        setPreviewCols(cols);
-        setPreviewRows(rows.map((r) => Object.fromEntries(cols.map((c) => [c, String(r[c] ?? "")]))));
-        return;
-      }
-
-      if (format === "json") {
-        const data = JSON.parse(text);
-        const rows = Array.isArray(data) ? data.slice(0, 20) : [];
-        const cols = Array.from(new Set(rows.flatMap((r) => Object.keys(r))));
-        setPreviewCols(cols);
-        setPreviewRows(rows.map((r) => Object.fromEntries(cols.map((c) => [c, String(r[c] ?? "")]))));
-        return;
-      }
-
-      const lines = text.split(/\r?\n/).filter(Boolean).slice(0, 20);
-      setPreviewCols(["text"]);
-      setPreviewRows(lines.map((line) => ({ text: line })));
-    } catch {
-      setPreviewCols([]);
-      setPreviewRows([]);
-    }
-  };
-
   const canNext = () => {
     if (step === 1) return name.trim().length > 0;
     if (step === 3) return fileBase64.length > 0;
     return true;
   };
 
-  const handleFileSelected = async (file: File, base64: string, format: string) => {
+  const handleFileSelected = (file: File | null, base64: string, format: string, result: ImportResult | null) => {
     setFileBase64(base64);
-    setFileName(file.name);
-    setFileFormat(format);
-    await buildLocalPreview(file, format);
+    setFileName(file?.name ?? "");
+    setFileFormat(format || "txt");
+    setPreviewCols(result?.columns ?? []);
+    setPreviewRows((result?.rows ?? []).slice(0, 20));
+    if (result?.ok && result.textColumn) {
+      setChunkConfig((c) => ({ ...c, text_column: c.text_column ?? result.textColumn ?? undefined }));
+    }
   };
 
   const create = async () => {
@@ -120,8 +94,8 @@ export function CreateProjectPage() {
           const datasetId = dsRes.dataset_id;
           await api.configureDataset(projectId, datasetId, chunkConfig);
           await api.processDataset(projectId, datasetId);
-        } catch {
-          warnings.push(t("wizard.warnDataset"));
+        } catch (e) {
+          warnings.push(t("import.createdNoData", { msg: describeApiError(e) }));
         }
       }
 
@@ -147,7 +121,7 @@ export function CreateProjectPage() {
 
       nav(`/projects/${projectId}`);
     } catch (e: any) {
-      setError(e.message ?? t("common.error"));
+      setError(describeApiError(e) || t("common.error"));
     } finally {
       setCreating(false);
     }
@@ -235,6 +209,7 @@ export function CreateProjectPage() {
       {/* Step 3: Upload Data */}
       {step === 3 && (
         <div className="animate-pageIn">
+          <ImportGuide dataType={dataType} />
           <DataUploader onSelected={handleFileSelected} />
           {fileName && (
             <div className="card" style={{ marginTop: "1rem" }}>
