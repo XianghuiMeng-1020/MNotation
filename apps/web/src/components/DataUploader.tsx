@@ -54,7 +54,7 @@ export function DataUploader({ onSelected, disabled }: Props) {
     }
   };
 
-  const useExample = async (path: string) => {
+  const loadExample = async (path: string) => {
     setLoading(true);
     setError("");
     try {
@@ -151,7 +151,7 @@ export function DataUploader({ onSelected, disabled }: Props) {
         {examples.map(([path, label]) => (
           <span key={path} style={{ marginRight: 12, whiteSpace: "nowrap" }}>
             <a href={`/examples/${path}`} download>{label}</a>{" "}
-            <button type="button" className="btn" style={{ padding: "0 6px", fontSize: "0.75rem" }} disabled={disabled || loading} onClick={() => void useExample(path)}>
+            <button type="button" className="btn" style={{ padding: "0 6px", fontSize: "0.75rem" }} disabled={disabled || loading} onClick={() => void loadExample(path)}>
               {t("import.useExample")}
             </button>
           </span>

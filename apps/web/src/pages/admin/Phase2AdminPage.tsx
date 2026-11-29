@@ -47,8 +47,8 @@ export function Phase2AdminPage() {
 
   const s = state?.settings;
   const kap = (k: any) => (k?.kappa == null ? t("adm2.dash.kappaUndefined") : Number(k.kappa).toFixed(3));
-  const Toggle = ({ k, label }: { k: keyof Phase2Settings; label: string }) => (
-    <label className="check"><input type="checkbox" checked={Boolean(s?.[k])} onChange={(e) => void setSetting({ [k]: e.target.checked } as any)} data-testid={`set-${k}`} /> {label}</label>
+  const renderToggle = (k: keyof Phase2Settings, label: string) => (
+    <label key={k} className="check"><input type="checkbox" checked={Boolean(s?.[k])} onChange={(e) => void setSetting({ [k]: e.target.checked } as any)} data-testid={`set-${k}`} /> {label}</label>
   );
 
   return (
@@ -73,11 +73,11 @@ export function Phase2AdminPage() {
 
       <section className="card">
         <h3>{t("adm2.settings")}</h3>
-        <Toggle k="show_ai_explanation" label={t("adm2.showExplanation")} />
-        <Toggle k="show_ai_self_confidence" label={t("adm2.showConfidence")} />
-        <Toggle k="collect_human_explanation" label={t("adm2.collectExplanation")} />
-        <Toggle k="collect_human_confidence" label={t("adm2.collectConfidence")} />
-        <Toggle k="require_explanation_on_override" label={t("adm2.requireExplanation")} />
+        {renderToggle("show_ai_explanation", t("adm2.showExplanation"))}
+        {renderToggle("show_ai_self_confidence", t("adm2.showConfidence"))}
+        {renderToggle("collect_human_explanation", t("adm2.collectExplanation"))}
+        {renderToggle("collect_human_confidence", t("adm2.collectConfidence"))}
+        {renderToggle("require_explanation_on_override", t("adm2.requireExplanation"))}
       </section>
 
       <section className="card">
