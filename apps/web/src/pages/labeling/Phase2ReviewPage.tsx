@@ -73,7 +73,10 @@ export function Phase2ReviewPage() {
     }
   };
 
+  const fetchingAll = useRef(false);
   const fetchEveryPending = async () => {
+    if (fetchingAll.current) return;
+    fetchingAll.current = true;
     const todo = units.filter((u) => !u.decision && !u.proposal);
     stopAll.current = false;
     setFetchAll({ running: true, done: 0, total: todo.length });
@@ -85,6 +88,7 @@ export function Phase2ReviewPage() {
       setFetchAll({ running: true, done, total: todo.length });
     }
     setFetchAll({ running: false, done, total: todo.length });
+    fetchingAll.current = false;
   };
 
   const decide = async (u: Phase2Unit, action: "accept" | "override") => {

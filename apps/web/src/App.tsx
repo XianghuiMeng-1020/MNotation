@@ -1,6 +1,6 @@
-import { Suspense, lazy, useEffect, useRef, type ReactElement } from "react";
+import { Suspense, lazy, useEffect, useRef, useState, type ReactElement } from "react";
 import { useI18n } from "./lib/i18n";
-import { Link, Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
+import { Link, Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
 import "./App.css";
 import { AdminGuard } from "./components/AdminGuard";
 import { CommandPalette } from "./components/CommandPalette";
@@ -79,6 +79,28 @@ function ThemeToggle() {
   );
 }
 
+/** Who is signed in, and a way to sign out (the session cookie is HttpOnly, so the browser cannot clear it itself). */
+function AccountMenu() {
+  const { t } = useI18n();
+  const location = useLocation();
+  const nav = useNavigate();
+  const [email, setEmail] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    api.me().then((r: any) => { if (live) setEmail(r?.user?.email ?? null); }).catch(() => { if (live) setEmail(null); });
+    return () => { live = false; };
+  }, [location.pathname]);
+  if (!email) return null;
+  return (
+    <span style={{ display: "inline-flex", alignItems: "center", gap: 8, marginRight: 8, minWidth: 0, flexShrink: 1 }}>
+      <span data-testid="signed-in-as" title={email} style={{ fontSize: 12, color: "var(--text-secondary)", minWidth: 0, maxWidth: "min(40vw, 320px)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t("auth.signedInAs", { email })}</span>
+      <button type="button" className="btn sm" data-testid="sign-out" onClick={async () => {
+        try { await api.logout(); } finally { setEmail(null); nav("/login"); }
+      }}>{t("auth.signOut")}</button>
+    </span>
+  );
+}
+
 function sanitizePageUrl(raw: string): string {
   try {
     const u = new URL(raw);
@@ -96,11 +118,6 @@ function sanitizePageUrl(raw: string): string {
 function App() {
   const location = useLocation();
   const pathnameRef = useRef<string | null>(null);
-  const routeContext = location.pathname.startsWith("/user/")
-    ? "V1 Labeling Flow"
-    : location.pathname.startsWith("/projects/")
-      ? "V2 Project Workspace"
-      : "MNotation";
 
   useEffect(() => {
     const onError = (event: ErrorEvent) => {
@@ -145,7 +162,8 @@ function App() {
       {/* Top Nav — V2 style */}
       <nav className="top-nav">
         <Link to="/" className="top-nav-logo">MNotation</Link>
-        <span style={{ fontSize: 12, color: "var(--text-muted)", marginRight: 8 }}>{routeContext}</span>
+        <span style={{ flex: 1 }} />
+        <AccountMenu />
         <ThemeToggle />
         <LanguageSwitcher />
       </nav>

@@ -59,17 +59,16 @@ export function IrrAnalysisPage() {
 
       {drill && (
         <div className="card" style={{ marginBottom: 12 }}>
-          <h3 style={{ marginBottom: 8 }}>Low agreement categories</h3>
+          <h3 style={{ marginBottom: 8 }}>Categories with specific agreement ≤ 50%</h3>
           <pre style={{ fontSize: 12 }}>{JSON.stringify(drill.low_agreement_categories ?? [], null, 2)}</pre>
         </div>
       )}
 
       <IrrDashboard irr={irr} history={history} />
 
-      {/* AI Suggestion panel */}
-      {aiSuggestion && (
+            {aiSuggestion && (
         <div className="card" style={{ marginTop: "1rem", borderLeft: "4px solid var(--accent)" }}>
-          <h3 style={{ marginBottom: "0.75rem" }}>🤖 {t("irr.aiSuggest")}</h3>
+          <h3 style={{ marginBottom: "0.75rem" }}>{t("irr.aiSuggest")}</h3>
           <p style={{ lineHeight: 1.7, whiteSpace: "pre-wrap", margin: 0 }}>{aiSuggestion}</p>
         </div>
       )}

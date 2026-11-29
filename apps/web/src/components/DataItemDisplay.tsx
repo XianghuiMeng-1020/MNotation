@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 
-type Item = { item_id: string; content_text: string; context_json?: any; doc_id?: string | null };
+type Item = { item_id: string; content_text: string; context_json?: any; doc_id?: string | null; source_id?: string | null };
+
+function speakerOf(ctx: unknown): string {
+  let o: any = ctx;
+  if (typeof o === "string") { try { o = JSON.parse(o); } catch { return ""; } }
+  if (!o || typeof o !== "object" || Array.isArray(o)) return "";
+  const k = Object.keys(o).find((x) => /^(speaker|role)$/i.test(x.trim()));
+  return k && typeof o[k] === "string" ? o[k] : "";
+}
 
 export function DataItemDisplay({
   item,
@@ -45,16 +53,16 @@ export function DataItemDisplay({
 
   return (
     <div className="card">
-      <h3>Item {item.item_id}</h3>
+      <h3>{item.source_id ? `Unit ${item.source_id}` : "Unit"}</h3>
+      {speakerOf(item.context_json) && <p className="muted" data-testid="unit-speaker" style={{ margin: "0 0 4px" }}>Speaker: <strong>{speakerOf(item.context_json)}</strong></p>}
       <p ref={ref} onMouseUp={onMouseUp} style={{ userSelect: "text", lineHeight: 1.65 }}>
         {item.content_text}
       </p>
       {projectId && labels.length > 0 && (
         <p style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
-          Select text to create a span annotation (V3). {saving ? "Saving…" : spanNote}
+          Optional: select part of the text to mark a span with a code. {saving ? "Saving…" : spanNote}
         </p>
       )}
-      {item.context_json && !item.doc_id ? <pre>{JSON.stringify(item.context_json, null, 2)}</pre> : null}
     </div>
   );
 }

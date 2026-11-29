@@ -546,7 +546,7 @@ function publicDecision(d: any) {
 }
 
 type ProvRow = {
-  user_id: string; email: string | null; item_id: string; ordering: number; content_text: string; parent_doc_id: string | null; chunk_index: number | null; context_scope: string | null;
+  user_id: string; email: string | null; item_id: string; ordering: number; content_text: string; parent_doc_id: string | null; chunk_index: number | null; meta_json: string | null; context_scope: string | null;
   h1_label: string; h1_created_at: string; h1_scheme_version: number;
   decision_id: string | null; proposal_id: string | null; prompt_condition: string | null; proposed_label: string | null;
   final_label: string | null; interaction_type: string | null; bulk_batch_id: string | null; active_ms: number | null;
@@ -558,7 +558,7 @@ type ProvRow = {
 
 async function loadProvenanceRows(env: Env, projectId: string): Promise<ProvRow[]> {
   const rs = await env.DB.prepare(
-    `SELECT ml.user_id, u.email, ml.item_id, di.ordering, di.content_text, di.parent_doc_id, di.chunk_index, p.context_scope,
+    `SELECT ml.user_id, u.email, ml.item_id, di.ordering, di.content_text, di.parent_doc_id, di.chunk_index, di.meta_json, p.context_scope,
             ml.label AS h1_label, ml.created_at AS h1_created_at, ml.scheme_version AS h1_scheme_version,
             d.decision_id, d.proposal_id, d.prompt_condition, d.proposed_label, d.final_label, d.interaction_type, d.bulk_batch_id,
             d.active_ms, d.human_explanation, d.human_confidence, d.created_at AS h2_created_at, d.h1_label AS h1_snapshot,
@@ -577,13 +577,17 @@ async function loadProvenanceRows(env: Env, projectId: string): Promise<ProvRow[
   return rs.results ?? [];
 }
 
+function parseSourceId(meta: string | null): string {
+  try { const v = JSON.parse(meta ?? "{}")?.source_id; return v == null ? "" : String(v); } catch { return ""; }
+}
+
 async function pseudonym(projectId: string, userId: string): Promise<string> {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${projectId}|${userId}`));
   return "P_" + [...new Uint8Array(d)].slice(0, 6).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 export const PROVENANCE_COLUMNS = [
-  "participant_id", "item_id", "item_order", "doc_id", "unit_index_in_doc", "unit_text",
+  "participant_id", "item_id", "item_order", "source_id", "doc_id", "unit_index_in_doc", "unit_text",
   "h1_label", "h1_submitted_at", "h1_codebook_version", "h1_before_phase2_open", "h1_independence", "first_ai_exposure_at", "legacy_project",
   "proposal_id", "prompt_condition", "context_scope", "provider", "is_demo", "model", "proposal_created_at", "ai_label",
   "h2_status", "h2_label", "h2_submitted_at", "interaction_type", "bulk_batch_id", "active_ms",
@@ -615,7 +619,7 @@ function provenanceRecord(r: ProvRow, pseudo: Map<string, string>, includeText: 
   const decided = r.decision_id !== null;
   const rec: Record<string, unknown> = {
     participant_id: pseudo.get(r.user_id) ?? "",
-    item_id: r.item_id, item_order: r.ordering, doc_id: r.parent_doc_id ?? "", unit_index_in_doc: r.parent_doc_id ? r.chunk_index ?? "" : "", unit_text: includeText ? r.content_text : "",
+    item_id: r.item_id, item_order: r.ordering, source_id: parseSourceId(r.meta_json), doc_id: r.parent_doc_id ?? "", unit_index_in_doc: r.parent_doc_id ? r.chunk_index ?? "" : "", unit_text: includeText ? r.content_text : "",
     h1_label: r.h1_label, h1_submitted_at: r.h1_created_at, h1_codebook_version: r.h1_scheme_version,
     h1_before_phase2_open: openedAt === null || r.h1_created_at < openedAt ? 1 : 0,
     h1_independence: h1Independence(r), first_ai_exposure_at: r.first_exposed_at ?? "", legacy_project: r.project_schema === null ? 1 : 0,

@@ -133,7 +133,7 @@ export function CodingSchemeEditor({ value, onChange, readonly = false }: Props)
             textAlign: "center"
           }}
         >
-          拖到此处可设为根编码（清除父级）
+          {t("scheme.dropRoot")}
         </div>
       )}
 
@@ -255,14 +255,14 @@ export function CodingSchemeEditor({ value, onChange, readonly = false }: Props)
                 )}
                 {!readonly && (
                   <p style={{ margin: "0.35rem 0 0", fontSize: "0.68rem", color: "var(--text-muted)" }}>
-                    拖拽到另一行：设为子编码；Shift+拖放：同层级排序
+                    {t("scheme.dragHint")}
                   </p>
                 )}
               </div>
               {!readonly && (
                 <div style={{ display: "flex", gap: "0.4rem" }}>
-                  <button aria-label={t("common.save")} className="btn sm" onClick={() => startEdit(i)} style={{ padding: "0.2rem 0.5rem" }}>✎</button>
-                  <button aria-label={t("projects.delete")} className="btn sm" onClick={() => remove(i)} style={{ padding: "0.2rem 0.5rem", color: "#ef4444" }}>✕</button>
+                  <button aria-label={`${t("scheme.editCode")} ${code.code}`} className="btn sm" onClick={() => startEdit(i)} style={{ padding: "0.2rem 0.5rem" }}>✎</button>
+                  <button aria-label={`${t("scheme.removeCode")} ${code.code}`} className="btn sm" onClick={() => remove(i)} style={{ padding: "0.2rem 0.5rem", color: "#ef4444" }}>✕</button>
                 </div>
               )}
             </div>

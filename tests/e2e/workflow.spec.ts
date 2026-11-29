@@ -67,6 +67,42 @@ test("sign-in: the first sign-in sets the password, a wrong password is refused,
   await page.waitForURL("**/projects");
 });
 
+test("fresh user: sees who is signed in, needs two codes to create a project, never gets placeholder codes or an AI slot in Phase 1, can sign out", async ({ page }) => {
+  const bad = guards(page);
+  const email = `e2e-fresh-${Date.now()}@example.org`;
+  await login(page, "fresh", "en", email);
+  await expect(page.getByTestId("signed-in-as")).toContainText(email);
+  await expectNoHorizontalOverflow(page, "header with a long e-mail");
+
+  await page.goto("/projects/new");
+  await page.getByTestId("wiz-name").fill("E2E fresh user");
+  await page.getByTestId("wiz-next").click();
+  await page.getByTestId("wiz-type-sentence").click();
+  await page.getByTestId("wiz-next").click();
+  await page.getByTestId("upload-input").setInputFiles(join(EX, "sentence_example.csv"));
+  await expect(page.getByTestId("import-result")).toBeVisible();
+  await page.getByTestId("wiz-next").click();
+  await page.getByTestId("wiz-next").click();
+  await expect(page.getByTestId("wiz-scheme-needed")).toBeVisible();
+  await expect(page.getByTestId("wiz-next")).toBeDisabled();
+  await page.getByTestId("wiz-example-codebook").click();
+  await expect(page.getByTestId("wiz-next")).toBeEnabled();
+  for (let i = 0; i < 3; i++) await page.getByTestId("wiz-next").click();
+  await page.getByTestId("wiz-create").click();
+  await page.waitForURL(/\/projects\/prj_[0-9a-f-]+$/);
+  const id = page.url().split("/").pop()!;
+
+  await page.goto(`/projects/${id}/label`);
+  await expect(page.getByTestId("label-POSITIVE")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Unit s01" })).toBeVisible();
+  await expect(page.getByText(/CODE_A|Label Comparison|LLM:/)).toHaveCount(0);
+
+  await page.getByTestId("sign-out").click();
+  await page.waitForURL("**/login");
+  expect((await page.request.get("/api/auth/me")).status()).toBe(401);
+  expect(bad).toEqual([]);
+});
+
 async function createProject(page: Page, m: (typeof MODES)[number], tag: string) {
   await page.goto("/projects/new");
   await page.getByTestId("wiz-name").fill(`E2E ${tag} ${m.name}`);
@@ -145,6 +181,7 @@ for (const m of MODES) {
     await expect(page.getByTestId("phase2-admin")).toBeVisible();
     await page.getByTestId("set-provider").selectOption("mock");
     await page.getByTestId("toggle-open").click();
+    await page.getByTestId("confirm-open").click();
     await expect(page.getByTestId("p2-status")).toContainText(/open|开放|開放|已开启|已開啟/i);
 
     // Phase 2 review through the real UI
@@ -211,6 +248,7 @@ test("sentence mode: ED-AL run, publish and re-annotation in the browser", async
   await page.goto(`/projects/${id}/review/admin`);
   await page.getByTestId("set-provider").selectOption("mock");
   await page.getByTestId("toggle-open").click();
+  await page.getByTestId("confirm-open").click();
   await page.goto(`/projects/${id}/review`);
   await expect(page.getByTestId("unit-card").first()).toBeVisible();
   await page.getByTestId("get-all").click();
@@ -258,6 +296,7 @@ test("Accept All cannot run early or silently partially: slow and failed suggest
   await page.goto(`/projects/${id}/review/admin`);
   await page.getByTestId("set-provider").selectOption("mock");
   await page.getByTestId("toggle-open").click();
+  await page.getByTestId("confirm-open").click();
   await expect(page.getByTestId("p2-status")).toContainText(/open/i);
 
   await page.goto(`/projects/${id}/review`);

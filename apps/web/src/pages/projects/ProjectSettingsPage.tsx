@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { CodingSchemeEditor, type CodeLabel } from "../../components/CodingSchemeEditor";
 import { FewShotManager } from "../../components/FewShotManager";
 import { TeamManager } from "../../components/TeamManager";
-import { api, ApiError } from "../../lib/api";
+import { api, ApiError, describeApiError } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { storage } from "../../lib/storage";
 
@@ -27,6 +27,7 @@ export function ProjectSettingsPage() {
   const [changeNote, setChangeNote] = useState("");
   const [v3Suggest, setV3Suggest] = useState<any>(null);
   const [v3Loading, setV3Loading] = useState(false);
+  const [v3Error, setV3Error] = useState("");
   const [webhookUrl, setWebhookUrl] = useState("");
   const [audit, setAudit] = useState<any[]>([]);
   const [siProvider, setSiProvider] = useState<"qualtrics" | "surveymonkey">("qualtrics");
@@ -113,7 +114,7 @@ export function ProjectSettingsPage() {
     { id: "config", label: t("settings.config") },
     { id: "prompts", label: t("settings.prompts") },
     { id: "al", label: t("settings.al") },
-    { id: "v3", label: "V3 AI & Ops" },
+    { id: "v3", label: "Advanced" },
     { id: "danger", label: t("settings.danger") },
   ];
 
@@ -125,7 +126,7 @@ export function ProjectSettingsPage() {
       </div>
 
       {/* Tab nav */}
-      <div style={{ display: "flex", gap: "2px", borderBottom: "1px solid var(--border-color)", marginBottom: "1.5rem", overflowX: "auto" }}>
+      <div style={{ display: "flex", gap: "2px", borderBottom: "1px solid var(--border-color)", marginBottom: "1.5rem", flexWrap: "wrap" }}>
         {TABS.map(({ id, label }) => (
           <button
             key={id}
@@ -227,9 +228,13 @@ export function ProjectSettingsPage() {
               disabled={v3Loading}
               onClick={async () => {
                 setV3Loading(true);
+                setV3Error("");
                 try {
                   const r = await api.suggestCodebook(projectId, { sample_limit: 40 });
                   setV3Suggest(r);
+                } catch (e) {
+                  setV3Suggest(null);
+                  setV3Error(describeApiError(e, "The codebook suggestion failed."));
                 } finally {
                   setV3Loading(false);
                 }
@@ -237,16 +242,17 @@ export function ProjectSettingsPage() {
             >
               {v3Loading ? "…" : "Suggest codebook"}
             </button>
+            {v3Error && <p role="alert" style={{ color: "var(--danger, #b91c1c)", fontSize: 13 }}>{v3Error}</p>}
             {v3Suggest?.labels?.length > 0 && (
               <pre style={{ marginTop: 12, fontSize: 12, maxHeight: 240, overflow: "auto" }}>{JSON.stringify(v3Suggest.labels, null, 2)}</pre>
             )}
           </div>
           <div>
-            <h3 style={{ margin: "0 0 8px" }}>Few-shot 金标示例</h3>
+            <h3 style={{ margin: "0 0 8px" }}>Few-shot examples</h3>
             <FewShotManager projectId={projectId} scheme={scheme} />
           </div>
           <div>
-            <h3 style={{ margin: "0 0 8px" }}>Webhook (Slack / 飞书)</h3>
+            <h3 style={{ margin: "0 0 8px" }}>Webhook (Slack / Feishu)</h3>
             <input className="input" placeholder="https://hooks.slack.com/..." value={webhookUrl} onChange={(e) => setWebhookUrl(e.target.value)} />
             <button
               className="btn"
@@ -277,9 +283,9 @@ export function ProjectSettingsPage() {
             )}
           </div>
           <div>
-            <h3 style={{ margin: "0 0 8px" }}>问卷导入 (Qualtrics / SurveyMonkey)</h3>
+            <h3 style={{ margin: "0 0 8px" }}>Survey import (Qualtrics / SurveyMonkey)</h3>
             <p style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 8 }}>
-              Qualtrics：填写数据中心、Survey ID、API Token；开放题将导入为 data_items。Token 也可配置在 Worker 环境变量 QUALTRICS_API_TOKEN。
+              Qualtrics: enter the data centre, survey ID and API token; open-ended answers are imported as data items. The token can instead be set as the Worker variable QUALTRICS_API_TOKEN.
             </p>
             <div style={{ display: "flex", flexDirection: "column", gap: 8, maxWidth: 480 }}>
               <select className="input" value={siProvider} onChange={(e) => setSiProvider(e.target.value as "qualtrics" | "surveymonkey")}>
@@ -287,12 +293,12 @@ export function ProjectSettingsPage() {
                 <option value="surveymonkey">SurveyMonkey</option>
               </select>
               {siProvider === "qualtrics" && (
-                <input className="input" placeholder="数据中心 (如 ca1, yul1)" value={siDc} onChange={(e) => setSiDc(e.target.value)} />
+                <input className="input" placeholder="Data centre (e.g. ca1, yul1)" value={siDc} onChange={(e) => setSiDc(e.target.value)} />
               )}
               <input className="input" placeholder="Survey ID" value={siSurvey} onChange={(e) => setSiSurvey(e.target.value)} />
-              <input className="input" type="password" placeholder="API Token（可选若已配置环境变量）" value={siToken} onChange={(e) => setSiToken(e.target.value)} />
+              <input className="input" type="password" placeholder="API token (optional if set on the Worker)" value={siToken} onChange={(e) => setSiToken(e.target.value)} />
               {siProvider === "qualtrics" && (
-                <input className="input" placeholder="开放题字段 QID（可选，如 QID3_TEXT）" value={siField} onChange={(e) => setSiField(e.target.value)} />
+                <input className="input" placeholder="Open-ended field QID (optional, e.g. QID3_TEXT)" value={siField} onChange={(e) => setSiField(e.target.value)} />
               )}
               <button
                 className="btn primary"
@@ -308,17 +314,17 @@ export function ProjectSettingsPage() {
                       api_token: siToken.trim() || undefined,
                       text_field: siField.trim() || undefined
                     });
-                    setSiMsg(`成功导入 ${r.imported ?? 0} 条`);
+                    setSiMsg(`Imported ${r.imported ?? 0} records`);
                   } catch (e: any) {
-                    setSiMsg(e?.message ?? "导入失败");
+                    setSiMsg(describeApiError(e, "Import failed"));
                   } finally {
                     setSiBusy(false);
                   }
                 }}
               >
-                {siBusy ? "导入中…" : "开始导入"}
+                {siBusy ? "Importing…" : "Start import"}
               </button>
-              {siMsg && <p style={{ fontSize: 13, color: siMsg.startsWith("成功") ? "#16a34a" : "#dc2626" }}>{siMsg}</p>}
+              {siMsg && <p style={{ fontSize: 13, color: siMsg.startsWith("Imported") ? "#16a34a" : "#dc2626" }}>{siMsg}</p>}
             </div>
           </div>
         </div>

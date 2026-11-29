@@ -8,8 +8,8 @@
 | "E-mail or password is incorrect." | Wrong password for an account that already has one | Use the password chosen at the first sign-in. There is no self-service reset: the deployment operator can clear it (`npx wrangler d1 execute mnotation_db --remote --command "UPDATE users SET password_hash=NULL, password_set_at=NULL WHERE email='user@example.org'"`); the next sign-in then sets a new password and all earlier sessions end. Verify the person's identity before doing this. |
 | "Too many failed attempts…" | 10 failed sign-ins for that e-mail within 15 minutes | Wait 15 minutes. |
 | "For your first sign-in, choose a password of at least 10 characters" | The account has no password yet | Choose one (10–256 characters) and remember it. |
-| Phase 2 page says "not open yet" | The owner has not opened Phase 2 | Owner: *AI-assisted review → Manage → Open Phase 2*. |
-| "No language-model provider is configured" | No key set and the project is not in mock mode | Set a provider key (see `.dev.vars.example`) or choose *mock* in Manage. |
+| Phase 2 page says "not open yet" | The owner has not opened Phase 2 | Owner: *AI-assisted review (Phase 2) → Phase 2 controls & dashboard → Open Phase 2 → Yes, open Phase 2*. |
+| "No language-model provider is configured" | No key set and the project is not in mock mode | Set a provider key (see `.dev.vars.example`) or choose *Demonstration (no network, no key)* in *Phase 2 controls & dashboard*. |
 | Suggestion fails with rate-limit / timeout / auth error | The provider answered with 429 / was slow / rejected the key | Retry the unit later; nothing was recorded. An unusable model answer is stored as `invalid_output` and never offered as a label. |
 | "The list was reloaded because it changed on the server" | Another tab or a retry already changed state | Check the reloaded list; decisions already recorded are final. |
 | "No connection. Nothing was saved. You can retry safely" | The request did not reach the server | Press *Retry*; the same request id is reused, so it is recorded at most once. |

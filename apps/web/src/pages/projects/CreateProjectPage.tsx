@@ -25,11 +25,10 @@ export function CreateProjectPage() {
   // Form state
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
-  const [dataType, setDataType] = useState("dialogue");
-  const [samplingMethod, setSamplingMethod] = useState("random");
-  const [codingMethod, setCodingMethod] = useState("both");
+  const [dataType, setDataType] = useState("sentence");
   const [chunkConfig, setChunkConfig] = useState<ChunkConfig>({ mode: "row_per_item" });
   const [codes, setCodes] = useState<CodeLabel[]>([]);
+  const [codebookMsg, setCodebookMsg] = useState("");
   const [emails, setEmails] = useState("");
   // File state
   const [fileBase64, setFileBase64] = useState("");
@@ -41,7 +40,19 @@ export function CreateProjectPage() {
   const canNext = () => {
     if (step === 1) return name.trim().length > 0;
     if (step === 3) return fileBase64.length > 0;
+    if (step === 5) return codes.filter((c) => c.code.trim()).length >= 2;
     return true;
+  };
+
+  /** Accepts `[{code, description}]` or `{labels: [...]}` (the format of examples/codebook_example.json and of GET /coding-scheme). */
+  const loadCodebook = (data: unknown) => {
+    const list = Array.isArray(data) ? data : Array.isArray((data as any)?.labels) ? (data as any).labels : null;
+    const parsed: CodeLabel[] = (list ?? [])
+      .filter((x: any) => x && typeof x.code === "string" && x.code.trim())
+      .map((x: any) => ({ code: String(x.code).trim(), description: String(x.description ?? "") }));
+    if (parsed.length < 2) { setCodebookMsg(t("wizard.codebookInvalid")); return; }
+    setCodes(parsed);
+    setCodebookMsg(t("wizard.codebookLoaded", { n: String(parsed.length) }));
   };
 
   const handleFileSelected = (file: File | null, base64: string, format: string, result: ImportResult | null) => {
@@ -51,7 +62,12 @@ export function CreateProjectPage() {
     setPreviewCols(result?.columns ?? []);
     setPreviewRows((result?.rows ?? []).slice(0, 20));
     if (result?.ok && result.textColumn) {
-      setChunkConfig((c) => ({ ...c, text_column: c.text_column ?? result.textColumn ?? undefined }));
+      const speaker = (result.columns ?? []).find((c) => /^(speaker|role)$/i.test(c.trim()));
+      setChunkConfig((c) => ({
+        ...c,
+        text_column: c.text_column ?? result.textColumn ?? undefined,
+        ...(dataType === "dialogue" && speaker && !c.speaker_column ? { speaker_column: speaker } : {})
+      }));
     }
   };
 
@@ -65,8 +81,6 @@ export function CreateProjectPage() {
         description,
         data_type: dataType,
         granularity: chunkConfig.mode,
-        sampling_method: samplingMethod,
-        coding_method: codingMethod,
         coding_scheme: codes,
         invite_emails: emails.split(",").map((x) => x.trim()).filter(Boolean)
       }) as any;
@@ -117,10 +131,10 @@ export function CreateProjectPage() {
   };
 
   const DATA_TYPE_OPTIONS = [
-    { value: "dialogue", icon: "💬", label: t("projects.dataType.dialogue") },
-    { value: "document", icon: "📄", label: t("projects.dataType.document") },
-    { value: "sentence", icon: "📝", label: t("projects.dataType.sentence") },
-    { value: "generic", icon: "🔤", label: t("projects.dataType.generic") },
+    { value: "sentence", icon: "📝", label: t("projects.dataType.sentence"), hint: t("wizard.typeHint.sentence") },
+    { value: "document", icon: "📄", label: t("projects.dataType.document"), hint: t("wizard.typeHint.document") },
+    { value: "dialogue", icon: "💬", label: t("projects.dataType.dialogue"), hint: t("wizard.typeHint.dialogue") },
+    { value: "generic", icon: "🔤", label: t("projects.dataType.generic"), hint: t("wizard.typeHint.generic") },
   ];
 
   return (
@@ -175,7 +189,7 @@ export function CreateProjectPage() {
                 key={opt.value}
                 type="button"
                 data-testid={`wiz-type-${opt.value}`}
-                onClick={() => { setDataType(opt.value); setChunkConfig((c) => ({ ...c, mode: opt.value === "document" ? "essay_sentences" : c.mode.startsWith("essay_") ? "row_per_item" : c.mode })); }}
+                onClick={() => { setDataType(opt.value); setChunkConfig((c) => ({ ...c, mode: opt.value === "document" ? "essay_sentences" : opt.value === "dialogue" ? "dialogue_turns" : c.mode.startsWith("essay_") || c.mode === "dialogue_turns" ? "row_per_item" : c.mode })); }}
                 aria-pressed={dataType === opt.value}
                 style={{
                   padding: "1.25rem",
@@ -189,7 +203,8 @@ export function CreateProjectPage() {
                 }}
               >
                 <div style={{ fontSize: "2rem", marginBottom: "0.4rem" }}>{opt.icon}</div>
-                <div style={{ fontWeight: 500, fontSize: "0.9rem" }}>{opt.label}</div>
+                <div style={{ fontWeight: 600, fontSize: "0.95rem", color: "var(--text-primary)" }}>{opt.label}</div>
+                <div style={{ fontSize: "0.78rem", marginTop: "0.3rem", color: "var(--text-secondary)" }}>{opt.hint}</div>
               </button>
             ))}
           </div>
@@ -226,7 +241,28 @@ export function CreateProjectPage() {
       {/* Step 5: Coding Scheme */}
       {step === 5 && (
         <div className="animate-pageIn">
+          <div className="card" style={{ marginBottom: "0.75rem" }}>
+            <p style={{ margin: "0 0 0.6rem" }}>{t("wizard.codebookIntro")}</p>
+            <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+              <button type="button" className="btn sm" data-testid="wiz-example-codebook" onClick={async () => {
+                try { loadCodebook(await (await fetch("/examples/codebook_example.json")).json()); } catch { setCodebookMsg(t("wizard.codebookInvalid")); }
+              }}>{t("wizard.codebookExample")}</button>
+              <label className="btn sm" style={{ cursor: "pointer" }}>
+                {t("wizard.codebookImport")}
+                <input type="file" accept=".json,application/json" style={{ display: "none" }} onChange={async (e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = "";
+                  if (!f) return;
+                  try { loadCodebook(JSON.parse(await f.text())); } catch { setCodebookMsg(t("wizard.codebookInvalid")); }
+                }} />
+              </label>
+              {codebookMsg && <span role="status" style={{ fontSize: "0.85rem" }}>{codebookMsg}</span>}
+            </div>
+          </div>
           <CodingSchemeEditor value={codes} onChange={setCodes} />
+          {codes.filter((c) => c.code.trim()).length < 2 && (
+            <p data-testid="wiz-scheme-needed" style={{ fontSize: "0.85rem", color: "var(--text-secondary)" }}>{t("wizard.codebookNeedTwo")}</p>
+          )}
         </div>
       )}
 
@@ -234,28 +270,11 @@ export function CreateProjectPage() {
       {step === 6 && (
         <div className="card animate-pageIn">
           <h2>{t("wizard.step6")}</h2>
-          <div style={{ display: "flex", flexDirection: "column", gap: "1.25rem" }}>
-            <div>
-              <label style={{ fontWeight: 600, display: "block", marginBottom: "0.5rem" }}>{t("projects.samplingMethod")}</label>
-              <div className="segmented">
-                {(["random", "active_learning"] as const).map((v) => (
-                  <button key={v} className={`segmented-btn ${samplingMethod === v ? "active" : ""}`} onClick={() => setSamplingMethod(v)}>
-                    {t(`projects.samplingMethod.${v}` as any)}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div>
-              <label style={{ fontWeight: 600, display: "block", marginBottom: "0.5rem" }}>{t("projects.codingMethod")}</label>
-              <div className="segmented">
-                {(["manual", "llm", "both"] as const).map((v) => (
-                  <button key={v} className={`segmented-btn ${codingMethod === v ? "active" : ""}`} onClick={() => setCodingMethod(v)}>
-                    {t(`projects.codingMethod.${v}` as any)}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
+          <ol style={{ margin: 0, paddingLeft: "1.2rem", display: "flex", flexDirection: "column", gap: "0.6rem", lineHeight: 1.55 }}>
+            <li>{t("wizard.flow.phase1")}</li>
+            <li>{t("wizard.flow.phase2")}</li>
+            <li>{t("wizard.flow.export")}</li>
+          </ol>
         </div>
       )}
 
@@ -284,8 +303,6 @@ export function CreateProjectPage() {
             {[
               { label: t("common.name"), value: name },
               { label: t("projects.dataType"), value: t(`projects.dataType.${dataType}` as any) },
-              { label: t("projects.samplingMethod"), value: t(`projects.samplingMethod.${samplingMethod}` as any) },
-              { label: t("projects.codingMethod"), value: t(`projects.codingMethod.${codingMethod}` as any) },
               { label: t("wizard.step3"), value: fileName || t("common.none") },
               { label: t("chunk.mode"), value: t(`chunk.mode.${chunkConfig.mode}` as any) },
               { label: t("settings.scheme"), value: codes.length > 0 ? codes.map((c) => c.code).join(", ") : t("common.none") },

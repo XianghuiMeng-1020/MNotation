@@ -168,8 +168,9 @@ export async function suggestCodebookFromSamples(env: Env, samples: string[]): P
         })
       });
     },
-    async () =>
-      fetch(`${env.QWEN_BASE_URL ?? "https://dashscope.aliyuncs.com/compatible-mode/v1"}/chat/completions`, {
+    async () => {
+      if (!env.QWEN_API_KEY) throw new Error("skip");
+      return fetch(`${env.QWEN_BASE_URL ?? "https://dashscope.aliyuncs.com/compatible-mode/v1"}/chat/completions`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.QWEN_API_KEY}` },
         body: JSON.stringify({
@@ -180,9 +181,11 @@ export async function suggestCodebookFromSamples(env: Env, samples: string[]): P
             { role: "user", content: user }
           ]
         })
-      }),
-    async () =>
-      fetch(`${env.OPENAI_BASE_URL ?? "https://api.openai.com/v1"}/chat/completions`, {
+      });
+    },
+    async () => {
+      if (!env.OPENAI_API_KEY) throw new Error("skip");
+      return fetch(`${env.OPENAI_BASE_URL ?? "https://api.openai.com/v1"}/chat/completions`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.OPENAI_API_KEY}` },
         body: JSON.stringify({
@@ -193,9 +196,12 @@ export async function suggestCodebookFromSamples(env: Env, samples: string[]): P
             { role: "user", content: user }
           ]
         })
-      })
+      });
+    }
   ];
   let raw = "";
+  // Demonstration deployments must not send corpus text to any provider.
+  if (env.LLM_FORCE_MOCK === "true") return { raw, labels: [] };
   for (const fn of tryProviders) {
     try {
       const res = await fn();
@@ -209,7 +215,7 @@ export async function suggestCodebookFromSamples(env: Env, samples: string[]): P
   }
   let labels: Array<{ code: string; description: string }> = [];
   try {
-    const obj = JSON.parse(raw);
+    const obj = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
     if (Array.isArray(obj?.labels)) {
       labels = obj.labels
         .filter((x: any) => x && typeof x.code === "string")

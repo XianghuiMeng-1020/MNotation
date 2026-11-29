@@ -260,7 +260,7 @@ function parsePdf(bytes: Uint8Array, issues: ImportIssue[]): string[] | null {
   return out;
 }
 
-function pickTextColumn(columns: string[], requested: string | undefined, issues: ImportIssue[]): string | null {
+function pickTextColumn(columns: string[], requested: string | undefined, issues: ImportIssue[], table: Array<Record<string, string>> = []): string | null {
   if (requested) {
     if (columns.includes(requested)) return requested;
     issues.push({
@@ -274,12 +274,25 @@ function pickTextColumn(columns: string[], requested: string | undefined, issues
   const lower = new Map(columns.map((c) => [c.toLowerCase(), c]));
   for (const cand of TEXT_COLUMN_CANDIDATES) if (lower.has(cand)) return lower.get(cand)!;
   if (columns.length === 1) return columns[0];
+  // Guess: never an identifier-like column; among the rest, the one holding the longest text, if any of it reads like text.
+  const sample = table.slice(0, 200);
+  const values = (c: string) => sample.map((r) => String(r[c] ?? "").trim()).filter(Boolean);
+  const idLike = (c: string) => /(^|[_\s-])id$|^id[_\s-]|^(id|uuid|key|code|label|speaker|role)$/i.test(c.trim()) || values(c).every((v) => /^[A-Za-z0-9_.:#/-]{1,24}$/.test(v));
+  const avg = (c: string) => { const v = values(c); return v.length ? v.reduce((n, x) => n + x.length, 0) / v.length : 0; };
+  const best = columns.filter((c) => !idLike(c)).sort((x, y) => avg(y) - avg(x))[0];
+  if (!best) {
+    issues.push({
+      severity: "error", code: "NO_TEXT_COLUMN", message: `None of the columns (${columns.join(", ")}) looks like the text to code: they hold identifiers or single words.`,
+      hint: 'Add a column named "text" that holds the text to code, or choose the text column explicitly.', example: EXAMPLES.csv
+    });
+    return null;
+  }
   issues.push({
-    severity: "warning", code: "TEXT_COLUMN_GUESSED", field: columns[0],
-    message: `No column named like ${TEXT_COLUMN_CANDIDATES.slice(0, 4).join("/")}…; using the first column "${columns[0]}" as the text to code.`,
-    hint: 'Name the column that holds the text "text" to avoid ambiguity.'
+    severity: "warning", code: "TEXT_COLUMN_GUESSED", field: best,
+    message: `No column named like ${TEXT_COLUMN_CANDIDATES.slice(0, 4).join("/")}…; using "${best}" (the column with the longest text) as the text to code.`,
+    hint: 'Check the preview. Naming the column that holds the text "text" avoids the guess.'
   });
-  return columns[0];
+  return best;
 }
 
 function flatten(obj: Record<string, unknown>, prefix = ""): Record<string, string> {
@@ -472,7 +485,7 @@ export function parseImport(formatRaw: string, bytes: Uint8Array, opts: ImportOp
 
   if (issues.some((i) => i.severity === "error") && table.length === 0) return result(columns, [], null, 0, hadBom);
 
-  const textColumn = pickTextColumn(columns, opts.textColumn, issues);
+  const textColumn = pickTextColumn(columns, opts.textColumn, issues, table);
   if (!textColumn) return result(columns, table, null, 0, hadBom);
 
   if (opts.idColumn) {

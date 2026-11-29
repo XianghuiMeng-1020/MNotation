@@ -2007,3 +2007,37 @@ html[data-theme="dark"] body {
 .doc-context-note { font-size: 12px; }
 .bulk-list { max-height: 220px; overflow-y: auto; margin: 8px 0; padding-left: 1.4em; font-size: 13px; display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
 .text-danger { color: var(--color-danger, #c0392b); }
+
+/* ─── Aliases for names used by some pages ────────────────── */
+:root {
+  --border-color: var(--color-border-solid);
+  --color-bg-secondary: var(--color-surface-hover);
+  --text-primary: var(--color-text);
+  --danger: var(--color-error);
+  --color-danger: var(--color-error);
+  --color-warning: var(--color-warn);
+  --input-bg: rgba(248, 250, 252, 0.8);
+  --input-bg-focus: #ffffff;
+  --link: #4338ca;
+}
+input[type="text"], input[type="number"], input[type="password"], input[type="email"], input[type="search"], select, textarea { background: var(--input-bg); color: var(--color-text); }
+input:focus, select:focus, textarea:focus { background: var(--input-bg-focus); }
+button { color: inherit; }
+a { color: var(--link); }
+
+/* ─── Dark palette: surfaces that were light-only ─────────── */
+html[data-theme="dark"] {
+  --color-primary-light: rgba(99, 102, 241, 0.22);
+  --color-primary-dark: #c7d2fe;
+  --color-success-bg: rgba(16, 185, 129, 0.16);
+  --color-warn-bg: rgba(245, 158, 11, 0.16);
+  --color-error-bg: rgba(239, 68, 68, 0.16);
+  --color-surface-raised: rgba(51, 65, 85, 0.8);
+  --surface-raised: rgba(51, 65, 85, 0.8);
+  --grad-primary-light: linear-gradient(135deg, rgba(99,102,241,0.18), rgba(59,130,246,0.14));
+  --input-bg: rgba(15, 23, 42, 0.6);
+  --input-bg-focus: #0f172a;
+  --link: #a5b4fc;
+}
+html[data-theme="dark"] .top-nav .lang-switcher select { background: var(--input-bg); color: var(--color-text); }
+html[data-theme="dark"] .chip-demo { color: #fcd34d; }

@@ -4,6 +4,7 @@
 //   [[429]]  -> HTTP 429          [[401]] -> HTTP 401         [[500]] -> HTTP 500
 //   [[JUNK]] -> non-JSON body     [[FENCE]] -> valid JSON wrapped in a markdown code fence
 //   an Authorization header containing "sk-invalid" -> HTTP 401 (dry run of scripts/live-provider-smoke.mjs)
+//   codebook-suggestion prompt -> two STUB_* codes in a code fence ([[NOCODES]] in an excerpt -> prose without codes)
 //   otherwise -> {"label": <first allowed label>, "confidence": 0.9, "reasoning": "stub"}
 import http from "node:http";
 
@@ -26,6 +27,10 @@ export function startLlmStub(port) {
       if (user.includes("[[401]]")) return reply(401, { error: "bad key sk-SECRET" });
       if (user.includes("[[500]]")) return reply(500, { error: "boom stack trace" });
       if (user.includes("[[JUNK]]")) return reply(200, null, "<html>not json</html>");
+      if (system.includes("propose a concise coding scheme")) {
+        const codes = user.includes("[[NOCODES]]") ? "I cannot tell." : "```json\n" + JSON.stringify({ labels: [{ code: "stub praise", description: "stub" }, { code: "STUB_CRITIQUE", description: "stub" }] }) + "\n```";
+        return reply(200, { choices: [{ message: { content: codes } }] });
+      }
       const content = user.includes("[[BAD]]")
         ? JSON.stringify({ label: "TOTALLY_NEW_CATEGORY", confidence: 0.99 })
         : user.includes("[[FENCE]]")

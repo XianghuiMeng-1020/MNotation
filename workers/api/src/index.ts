@@ -10,7 +10,7 @@ import { parseImport, base64ToBytes, bytesToBase64, sanitizeFilename, MAX_UPLOAD
 import { pingLlm, suggestCodebookFromSamples } from "./llm";
 import { registerReannotationRoutes } from "./reannotation";
 import { registerPhase2Routes, isPhase2Open } from "./phase2";
-import { buildIrrSummary } from "./irr";
+import { agreementHints, buildIrrSummary } from "./irr";
 import {
   createNotification,
   maybeNotifyLowIrr,
@@ -43,6 +43,18 @@ function parseLimit(raw: string | undefined, fallback: number, max: number): num
   const n = Number(raw ?? fallback);
   if (!Number.isFinite(n) || n <= 0) return fallback;
   return Math.min(max, Math.floor(n));
+}
+
+/**
+ * The column that identifies records in the uploaded file, so exports can be joined back to it: the configured id column,
+ * otherwise a column named "id" (any case) whose values are all present and distinct. Null when there is none.
+ */
+function sourceIdColumn(columns: string[], rows: Array<Record<string, string>>, configured?: string): string | null {
+  if (configured && columns.includes(configured)) return configured;
+  const col = columns.find((c) => c.trim().toLowerCase() === "id");
+  if (!col || rows.length === 0) return null;
+  const values = rows.map((r) => String(r[col] ?? "").trim());
+  return values.every((v) => v !== "") && new Set(values).size === values.length ? col : null;
 }
 
 async function readJsonBody<T>(c: any): Promise<T | null> {
@@ -353,7 +365,7 @@ async function ensureUserForEmail(env: Env, rawEmail: string): Promise<string> {
 
 app.post("/api/projects", async (c) => {
   const user = getUser(c);
-  const body = await c.req.json<any>();
+  const body = await readJsonBody<any>(c);
   if (!body || typeof body !== "object") return json(c, { error: "invalid_json" }, 400);
   if (!String(body.name ?? "").trim()) return json(c, { error: "missing_field", field: "name", message: "Project name is required." }, 400);
   if (Array.isArray(body.coding_scheme) && body.coding_scheme.length > 0) {
@@ -400,7 +412,8 @@ app.patch("/api/projects/:id", async (c) => {
   const projectId = c.req.param("id");
   const denied = await memberGuard(c, projectId);
   if (denied) return denied;
-  const body = await c.req.json<any>();
+  const body = await readJsonBody<any>(c);
+  if (!body || typeof body !== "object") return json(c, { error: "invalid_json" }, 400);
   await c.env.DB.prepare("UPDATE projects SET name=COALESCE(?,name), description=COALESCE(?,description), settings_json=COALESCE(?,settings_json), updated_at=? WHERE project_id=?")
     .bind(body.name ?? null, body.description ?? null, body.settings_json ? JSON.stringify(body.settings_json) : null, nowIso(), projectId).run();
   if (Array.isArray(body.coding_scheme) && body.coding_scheme.length > 0) {
@@ -465,7 +478,8 @@ app.delete("/api/projects/:id", async (c) => {
 
 app.post("/api/projects/:id/members", async (c) => {
   const projectId = c.req.param("id");
-  const body = await c.req.json<any>();
+  const body = await readJsonBody<any>(c);
+  if (!body || typeof body !== "object") return json(c, { error: "invalid_json" }, 400);
   const email = String(body.email ?? "").trim().toLowerCase();
   if (!email) return json(c, { error: "email required" }, 400);
   const denied = await memberGuard(c, projectId);
@@ -500,7 +514,12 @@ app.delete("/api/projects/:id/members/:userId", async (c) => {
   const isOwner = project?.owner_id === actor.userId;
   const isAdmin = actorMember?.role === "admin";
   if (!isOwner && !isAdmin) return json(c, { error: "forbidden" }, 403);
-  await c.env.DB.prepare("DELETE FROM project_members WHERE project_id=? AND user_id=?").bind(projectId, c.req.param("userId")).run();
+  const targetId = c.req.param("userId");
+  if (targetId === project?.owner_id) return json(c, { error: "cannot_remove_owner", message: "The project owner cannot be removed." }, 400);
+  const res = await c.env.DB.prepare("DELETE FROM project_members WHERE project_id=? AND user_id=?").bind(projectId, targetId).run();
+  if (!res.meta?.changes) return json(c, { error: "member_not_found" }, 404);
+  // Labels and provenance the member already produced are kept; only access is removed.
+  await appendAudit(c.env, projectId, actor.userId, "member.remove", "user", targetId, {});
   return json(c, { ok: true });
 });
 
@@ -640,12 +659,20 @@ app.post("/api/projects/:id/datasets/:datasetId/process", async (c) => {
   // Replace this dataset's items only after the new ones are known to be good; a failure mid-way
   // leaves the dataset flagged 'error' rather than silently half-imported.
   const now = nowIso();
+  const idColumn = sourceIdColumn(parsed.columns, parsed.rows, cfg.id_column);
+  const sourceIdOf = (chunk: { context_json?: Record<string, unknown> }): string => {
+    if (!idColumn) return "";
+    const ctx = chunk.context_json ?? {};
+    const row = typeof ctx.source_record === "number" ? parsed.rows[ctx.source_record - 1] : ctx;
+    const v = (row as Record<string, unknown> | undefined)?.[idColumn];
+    return typeof v === "string" ? v.trim() : v == null ? "" : String(v);
+  };
   const stmts: D1PreparedStatement[] = [c.env.DB.prepare("DELETE FROM data_items WHERE project_id=? AND dataset_id=?").bind(projectId, datasetId)];
   const base = Number((await c.env.DB.prepare("SELECT COALESCE(MAX(ordering),0) AS m FROM data_items WHERE project_id=? AND dataset_id<>?").bind(projectId, datasetId).first<any>())?.m ?? 0);
   chunks.forEach((chunk) => {
     stmts.push(c.env.DB.prepare(
       "INSERT INTO data_items(item_id,dataset_id,project_id,ordering,content_text,context_json,meta_json,source_row,chunk_index,parent_doc_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
-    ).bind(uid("itm_"), datasetId, projectId, base + chunk.ordering, chunk.content_text, JSON.stringify(chunk.context_json ?? {}), "{}", null, chunk.chunk_index ?? chunk.ordering, chunk.parent_doc_id ?? null, now));
+    ).bind(uid("itm_"), datasetId, projectId, base + chunk.ordering, chunk.content_text, JSON.stringify(chunk.context_json ?? {}), JSON.stringify(sourceIdOf(chunk) ? { source_id: sourceIdOf(chunk) } : {}), null, chunk.chunk_index ?? chunk.ordering, chunk.parent_doc_id ?? null, now));
   });
   try {
     const BATCH = 100;
@@ -800,7 +827,7 @@ app.get("/api/projects/:id/labeling/next", async (c) => {
   const task = c.req.query("task") ?? "manual";
   const [row, prog] = await Promise.all([
     c.env.DB.prepare(
-      "SELECT a.item_id, d.content_text, d.context_json, d.parent_doc_id AS doc_id, d.chunk_index AS unit_index FROM assignments a INNER JOIN data_items d ON d.item_id=a.item_id WHERE a.project_id=? AND a.user_id=? AND a.phase=? AND a.task=? AND a.status='todo' ORDER BY a.ordering LIMIT 1"
+      "SELECT a.item_id, d.content_text, d.context_json, CASE WHEN json_valid(d.meta_json) THEN json_extract(d.meta_json,'$.source_id') END AS source_id, d.parent_doc_id AS doc_id, d.chunk_index AS unit_index FROM assignments a INNER JOIN data_items d ON d.item_id=a.item_id WHERE a.project_id=? AND a.user_id=? AND a.phase=? AND a.task=? AND a.status='todo' ORDER BY a.ordering LIMIT 1"
     ).bind(c.req.param("id"), user.userId, phase, task).first<any>(),
     c.env.DB.prepare(
       "SELECT SUM(CASE WHEN status='done' THEN 1 ELSE 0 END) AS done, COUNT(*) AS total FROM assignments WHERE project_id=? AND user_id=? AND phase=? AND task=?"
@@ -949,7 +976,8 @@ app.get("/api/projects/:id/prompts", async (c) => {
 });
 
 app.post("/api/projects/:id/prompts", async (c) => {
-  const body = await c.req.json<any>();
+  const body = await readJsonBody<any>(c);
+  if (!body || typeof body !== "object") return json(c, { error: "invalid_json" }, 400);
   if (body.prompt1 != null) await c.env.DB.prepare("INSERT INTO prompts(project_id,prompt_key,prompt_text,version,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(project_id,prompt_key) DO UPDATE SET prompt_text=excluded.prompt_text, version=prompts.version+1, updated_at=excluded.updated_at").bind(c.req.param("id"), "prompt1", body.prompt1, 1, nowIso()).run();
   if (body.prompt2 != null) await c.env.DB.prepare("INSERT INTO prompts(project_id,prompt_key,prompt_text,version,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(project_id,prompt_key) DO UPDATE SET prompt_text=excluded.prompt_text, version=prompts.version+1, updated_at=excluded.updated_at").bind(c.req.param("id"), "prompt2", body.prompt2, 1, nowIso()).run();
   return json(c, { ok: true });
@@ -964,6 +992,13 @@ app.post("/api/projects/:id/ai/suggest-codebook", async (c) => {
   const samples = (rows.results ?? []).map((r) => r.content_text).filter(Boolean);
   if (samples.length === 0) return json(c, { error: "no_data_items" }, 400);
   const suggested = await suggestCodebookFromSamples(c.env, samples.slice(0, 12));
+  if (!suggested.raw) {
+    const message = c.env.LLM_FORCE_MOCK === "true"
+      ? "This deployment runs in demonstration mode (LLM_FORCE_MOCK) and does not contact language-model providers."
+      : "No language-model provider answered. Configure a provider key (see docs/DEPLOYMENT.md) and try again.";
+    return json(c, { error: "llm_unavailable", message }, 503);
+  }
+  if (!suggested.labels.length) return json(c, { error: "llm_unparseable", message: "The model's answer did not contain a usable list of codes. Try again.", raw: suggested.raw.slice(0, 2000) }, 502);
   return json(c, { labels: suggested.labels, raw: suggested.raw });
 });
 
@@ -1075,13 +1110,20 @@ app.post("/api/projects/:id/span-annotations", async (c) => {
   if (!roleCanLabel(role)) return json(c, { error: "forbidden_role" }, 403);
   const body = await readJsonBody<{ item_id?: string; start_offset?: number; end_offset?: number; label?: string }>(c);
   if (!body?.item_id || body.start_offset == null || body.end_offset == null || !body.label) return json(c, { error: "invalid_body" }, 400);
+  const item = await c.env.DB.prepare("SELECT content_text FROM data_items WHERE project_id=? AND item_id=?").bind(projectId, body.item_id).first<{ content_text: string }>();
+  if (!item) return json(c, { error: "item_not_found" }, 404);
+  const start = Number(body.start_offset);
+  const end = Number(body.end_offset);
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start || end > String(item.content_text ?? "").length) {
+    return json(c, { error: "invalid_offsets", message: "Offsets must satisfy 0 ≤ start < end ≤ text length." }, 400);
+  }
   const scheme = await getActiveScheme(c.env, projectId);
   const allowed = new Set((scheme.labels ?? []).map((x: any) => String(x.code)));
   if (!allowed.has(String(body.label))) return json(c, { error: "invalid_label" }, 400);
   const id = uid("span_");
   await c.env.DB.prepare(
     "INSERT INTO span_annotations(span_id,project_id,item_id,user_id,start_offset,end_offset,label,scheme_version,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)"
-  ).bind(id, projectId, body.item_id, user.userId, body.start_offset, body.end_offset, body.label, scheme.version ?? 1, nowIso(), nowIso()).run();
+  ).bind(id, projectId, body.item_id, user.userId, start, end, body.label, scheme.version ?? 1, nowIso(), nowIso()).run();
   return json(c, { ok: true, span_id: id });
 });
 
@@ -1126,9 +1168,10 @@ app.get("/api/projects/:id/analytics/eta", async (c) => {
   const rateRow = await c.env.DB.prepare(
     "SELECT AVG(active_ms) AS avg_ms FROM label_attempts WHERE project_id=? AND task='manual' AND is_valid=1"
   ).bind(projectId).first<any>();
-  const avgMs = Number(rateRow?.avg_ms ?? 60000);
-  const etaHours = todo > 0 ? (todo * avgMs) / 3600000 : 0;
-  return json(c, { todo_assignments: todo, completed_assignments: completed, estimated_hours_remaining: Math.round(etaHours * 10) / 10 });
+  // Without any timed label there is no basis for an estimate, so none is given.
+  const avgMs = rateRow?.avg_ms == null ? null : Number(rateRow.avg_ms);
+  const etaHours = todo === 0 ? 0 : avgMs == null ? null : Math.round(((todo * avgMs) / 3600000) * 10) / 10;
+  return json(c, { todo_assignments: todo, completed_assignments: completed, estimated_hours_remaining: etaHours });
 });
 
 app.get("/api/projects/:id/analytics/phase-evolution", async (c) => {
@@ -1139,68 +1182,66 @@ app.get("/api/projects/:id/analytics/phase-evolution", async (c) => {
 
 app.get("/api/projects/:id/irr/drill", async (c) => {
   const projectId = c.req.param("id");
-  const kappa = c.req.query("max_kappa");
-  const maxK = kappa != null ? Number(kappa) : 0.5;
+  const q = c.req.query("max_agreement") ?? c.req.query("max_kappa");
+  const max = q != null && Number.isFinite(Number(q)) ? Number(q) : 0.5;
   const snap = await c.env.DB.prepare("SELECT per_category_json, snapshot_id FROM irr_snapshots WHERE project_id=? ORDER BY calculated_at DESC LIMIT 1")
     .bind(projectId).first<any>();
-  const per = parseJsonSafe<Record<string, number>>(snap?.per_category_json, {});
-  const low = Object.entries(per).filter(([, v]) => v <= maxK).map(([k]) => k);
-  return json(c, { low_agreement_categories: low, snapshot_id: snap?.snapshot_id ?? null });
+  const per = parseJsonSafe<Record<string, number | null>>(snap?.per_category_json, {});
+  const low = Object.entries(per).filter((e): e is [string, number] => e[1] != null && e[1] <= max).sort((a, b) => a[1] - b[1]).map(([k]) => k);
+  return json(c, { low_agreement_categories: low, max_agreement: max, measure: "category-specific agreement", snapshot_id: snap?.snapshot_id ?? null });
 });
 
 // ED-AL selection and re-annotation: see reannotation.ts (registered with the Phase 2 routes)
 
+/** Inter-rater reliability between the human coders' independent Phase-1 labels (H1). AI proposals and Phase-2 decisions are not part of it. */
+async function irrMatrix(env: Env, projectId: string) {
+  const rows = await env.DB.prepare(
+    "SELECT item_id, json_group_object(user_id,label) AS labels FROM manual_labels WHERE project_id=? AND phase='normal' GROUP BY item_id HAVING COUNT(*) > 1"
+  ).bind(projectId).all<any>();
+  return (rows.results ?? []).map((r) => ({ itemId: r.item_id as string, labels: parseJsonSafe<Record<string, string>>(r.labels, {}) }));
+}
+
 app.post("/api/projects/:id/irr/calculate", async (c) => {
   const projectId = c.req.param("id");
-  const rows = await c.env.DB.prepare(
-    "SELECT item_id, json_group_object(user_id,label) AS labels FROM manual_labels WHERE project_id=? GROUP BY item_id HAVING COUNT(*) > 1"
-  ).bind(projectId).all<any>();
-  const matrix = (rows.results ?? []).map((r) => ({ itemId: r.item_id, labels: parseJsonSafe<Record<string, string>>(r.labels, {}) }));
-  const summary = buildIrrSummary(matrix);
+  const summary = buildIrrSummary(await irrMatrix(c.env, projectId));
   const rowId = uid("irr_");
   await c.env.DB.prepare(
     "INSERT INTO irr_snapshots(snapshot_id,project_id,calculated_at,total_items,overlapping_items,cohens_kappa,fleiss_kappa,krippendorffs_alpha,percent_agreement,per_category_json,rater_pair_json,confusion_matrix_json,triggered_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)"
   ).bind(
-    rowId,
-    projectId,
-    nowIso(),
-    summary.total_items,
-    summary.overlapping_items,
-    null,
-    summary.fleiss_kappa,
-    summary.krippendorffs_alpha,
-    summary.percent_agreement,
-    JSON.stringify({}),
-    JSON.stringify(summary.pairwise),
-    JSON.stringify({}),
-    "manual"
+    rowId, projectId, nowIso(), summary.total_items, summary.overlapping_items, summary.cohens_kappa, summary.fleiss_kappa, summary.krippendorffs_alpha,
+    summary.percent_agreement, JSON.stringify(summary.per_category), JSON.stringify(summary.pairwise), JSON.stringify(summary.confusion_matrix), "manual"
   ).run();
   await maybeNotifyLowIrr(c.env, projectId, summary.fleiss_kappa);
   return json(c, { snapshot_id: rowId, ...summary });
 });
 
-app.get("/api/projects/:id/irr/latest", async (c) => {
-  const row = await c.env.DB.prepare("SELECT * FROM irr_snapshots WHERE project_id=? ORDER BY calculated_at DESC LIMIT 1").bind(c.req.param("id")).first<any>();
-  return json(c, row ?? {});
-});
+const latestIrr = (env: Env, projectId: string) =>
+  env.DB.prepare("SELECT * FROM irr_snapshots WHERE project_id=? ORDER BY calculated_at DESC, rowid DESC LIMIT 1").bind(projectId).first<any>();
+
+app.get("/api/projects/:id/irr/latest", async (c) => json(c, (await latestIrr(c.env, c.req.param("id"))) ?? {}));
 app.get("/api/projects/:id/irr/history", async (c) => {
   const rows = await c.env.DB.prepare("SELECT * FROM irr_snapshots WHERE project_id=? ORDER BY calculated_at DESC LIMIT 200").bind(c.req.param("id")).all();
   return json(c, { snapshots: rows.results ?? [] });
 });
-app.get("/api/projects/:id/irr/per-category", async (c) => json(c, { per_category: {} }));
+app.get("/api/projects/:id/irr/per-category", async (c) => {
+  const row = await latestIrr(c.env, c.req.param("id"));
+  return json(c, { per_category: parseJsonSafe(row?.per_category_json, {}), measure: "category-specific agreement", snapshot_id: row?.snapshot_id ?? null });
+});
 app.get("/api/projects/:id/irr/pairwise", async (c) => {
-  const row = await c.env.DB.prepare("SELECT rater_pair_json FROM irr_snapshots WHERE project_id=? ORDER BY calculated_at DESC LIMIT 1").bind(c.req.param("id")).first<any>();
+  const row = await latestIrr(c.env, c.req.param("id"));
   return json(c, { pairwise: parseJsonSafe(row?.rater_pair_json, {}) });
 });
-app.get("/api/projects/:id/irr/confusion-matrix", async (c) => json(c, { confusion_matrix: {} }));
+app.get("/api/projects/:id/irr/confusion-matrix", async (c) => {
+  const row = await latestIrr(c.env, c.req.param("id"));
+  return json(c, { confusion_matrix: parseJsonSafe(row?.confusion_matrix_json, {}), snapshot_id: row?.snapshot_id ?? null });
+});
+/** Rule-based reading of the latest agreement calculation. No language model is involved, and the response says so. */
 app.post("/api/projects/:id/irr/ai-suggest", async (c) => {
-  const projectId = c.req.param("id");
-  const user = getUser(c);
-  const suggestion = "Detected low agreement across several labels. Consider clarifying overlapping code definitions and adding positive/negative examples.";
-  await c.env.DB.prepare(
-    "INSERT INTO messages(message_id,project_id,item_id,conflict_id,user_id,content,message_type,created_at) VALUES(?,?,?,?,?,?,?,?)"
-  ).bind(uid("msg_"), projectId, null, null, user.userId, suggestion, "suggestion", nowIso()).run();
-  return json(c, { suggestion });
+  const row = await latestIrr(c.env, c.req.param("id"));
+  if (!row) return json(c, { suggestion: "No agreement calculation yet. Calculate agreement first.", source: "rule_based", snapshot_id: null });
+  const hints = agreementHints({ per_category: parseJsonSafe(row.per_category_json, {}), confusion_matrix: parseJsonSafe(row.confusion_matrix_json, {}) });
+  const suggestion = hints.length ? hints.join("\n") : "Every category reaches at least 60% specific agreement in the latest calculation.";
+  return json(c, { suggestion, source: "rule_based", snapshot_id: row.snapshot_id });
 });
 
 app.get("/api/projects/:id/conflicts", async (c) => {
@@ -1209,12 +1250,13 @@ app.get("/api/projects/:id/conflicts", async (c) => {
 });
 app.get("/api/projects/:id/conflicts/:conflictId", async (c) => {
   const row = await c.env.DB.prepare("SELECT * FROM conflicts WHERE project_id=? AND conflict_id=?").bind(c.req.param("id"), c.req.param("conflictId")).first();
+  if (!row) return json(c, { error: "conflict_not_found" }, 404);
   return json(c, { conflict: row });
 });
 app.post("/api/projects/:id/conflicts/detect", async (c) => {
   const projectId = c.req.param("id");
   const rows = await c.env.DB.prepare(
-    "SELECT item_id, json_group_object(user_id,label) AS labels, COUNT(DISTINCT label) AS distinct_labels FROM manual_labels WHERE project_id=? GROUP BY item_id HAVING COUNT(*) > 1 AND COUNT(DISTINCT label) > 1"
+    "SELECT item_id, json_group_object(user_id,label) AS labels, COUNT(DISTINCT label) AS distinct_labels FROM manual_labels WHERE project_id=? AND phase='normal' GROUP BY item_id HAVING COUNT(*) > 1 AND COUNT(DISTINCT label) > 1"
   ).bind(projectId).all<any>();
   const existing = await c.env.DB.prepare("SELECT item_id FROM conflicts WHERE project_id=? AND status!='resolved'").bind(projectId).all<{ item_id: string }>();
   const openItemSet = new Set((existing.results ?? []).map((x) => x.item_id));
@@ -1237,6 +1279,10 @@ app.post("/api/projects/:id/conflicts/:conflictId/resolve", async (c) => {
   const body = await readJsonBody<any>(c);
   if (!body) return json(c, { error: "invalid_json" }, 400);
   if (!body.resolved_label) return json(c, { error: "missing_field", field: "resolved_label" }, 400);
+  const scheme = await getActiveScheme(c.env, c.req.param("id"));
+  if (!(scheme.labels ?? []).some((x: any) => String(x.code) === String(body.resolved_label))) {
+    return json(c, { error: "invalid_label", message: "The resolved label must be a code in the project's coding scheme." }, 400);
+  }
   const user = getUser(c);
   const [member, conflict] = await Promise.all([
     c.env.DB.prepare("SELECT role FROM project_members WHERE project_id=? AND user_id=?")
@@ -1245,6 +1291,7 @@ app.post("/api/projects/:id/conflicts/:conflictId/resolve", async (c) => {
       .bind(c.req.param("id"), c.req.param("conflictId")).first<{ resolved_by: string | null }>()
   ]);
   if (!member) return json(c, { error: "forbidden" }, 403);
+  if (!conflict) return json(c, { error: "conflict_not_found" }, 404);
   const isPrivileged = member.role === "owner" || member.role === "admin";
   const isDesignatedResolver = conflict?.resolved_by != null && conflict.resolved_by === user.userId;
   const canResolve = isPrivileged || isDesignatedResolver || roleCanResolveConflicts(member.role);
@@ -1264,6 +1311,7 @@ app.post("/api/projects/:id/conflicts/:conflictId/reopen", async (c) => {
       .bind(c.req.param("id"), c.req.param("conflictId")).first<{ resolved_by: string | null }>()
   ]);
   if (!member) return json(c, { error: "forbidden" }, 403);
+  if (!conflict) return json(c, { error: "conflict_not_found" }, 404);
   const isPrivileged = member.role === "owner" || member.role === "admin";
   const isDesignatedResolver = conflict?.resolved_by != null && conflict.resolved_by === user.userId;
   const canReopen = isPrivileged || isDesignatedResolver || roleCanResolveConflicts(member.role);
@@ -1288,9 +1336,13 @@ app.get("/api/projects/:id/messages/conflict/:conflictId", async (c) => {
 app.post("/api/projects/:id/messages", async (c) => {
   const projectId = c.req.param("id");
   const user = getUser(c);
-  const body = await c.req.json<any>();
+  const body = await readJsonBody<any>(c);
+  if (!body) return json(c, { error: "invalid_json" }, 400);
   const messageId = uid("msg_");
   const content = String(body.content ?? "");
+  if (!content.trim()) return json(c, { error: "missing_field", field: "content" }, 400);
+  // "system" and "suggestion" are rendered as application output, so users may not post them.
+  if (body.message_type != null && !["chat", "note"].includes(body.message_type)) return json(c, { error: "invalid_message_type" }, 400);
   await c.env.DB.prepare(
     "INSERT INTO messages(message_id,project_id,item_id,conflict_id,user_id,content,message_type,created_at,parent_message_id) VALUES(?,?,?,?,?,?,?,?,?)"
   ).bind(
@@ -1350,7 +1402,8 @@ app.get("/api/projects/:id/notifications", async (c) => {
 });
 app.post("/api/projects/:id/notifications/read", async (c) => {
   const user = getUser(c);
-  const body = await c.req.json<any>();
+  const body = await readJsonBody<any>(c);
+  if (!body) return json(c, { error: "invalid_json" }, 400);
   const ids: string[] = Array.isArray(body.ids) ? body.ids : [];
   if (ids.length === 0) {
     await c.env.DB.prepare("UPDATE notifications SET is_read=1 WHERE project_id=? AND user_id=?").bind(c.req.param("id"), user.userId).run();
@@ -1408,7 +1461,8 @@ app.get("/api/projects/:id/survey/my", async (c) => {
 app.post("/api/projects/:id/survey/submit", async (c) => {
   const projectId = c.req.param("id");
   const user = getUser(c);
-  const body = await c.req.json<any>();
+  const body = await readJsonBody<any>(c);
+  if (!body) return json(c, { error: "invalid_json" }, 400);
   const responseId = uid("resp_");
   await c.env.DB.prepare(
     "INSERT INTO survey_responses(response_id,project_id,user_id,likert_json,mc_answer,open_q1,open_q2,open_q3,submitted_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(project_id,user_id) DO UPDATE SET likert_json=excluded.likert_json, mc_answer=excluded.mc_answer, open_q1=excluded.open_q1, open_q2=excluded.open_q2, open_q3=excluded.open_q3, submitted_at=excluded.submitted_at"

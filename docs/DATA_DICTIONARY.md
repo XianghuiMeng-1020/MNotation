@@ -4,6 +4,7 @@
 |---|---|
 | participant_id | pseudonym `P_<12 hex>` (or e-mail only when `identify=1`) |
 | item_id, item_order | unit id and its position in the project |
+| source_id | the record's identifier in the uploaded file, so rows can be joined back to it: the configured id column, otherwise a column named `id` when every record has a distinct value; for essay modes, the id of the essay's record (combine with `unit_index_in_doc`). Blank when the file has no such column (it is never invented) and for data imported before this column existed |
 | doc_id, unit_index_in_doc | essay / document modes only: the essay the unit belongs to and its 1-based position in that essay (blank otherwise). Group by `doc_id` and sort by `unit_index_in_doc` to rebuild each essay |
 | unit_text | the unit text (only with `include_text=1`; otherwise empty) |
 | h1_label, h1_submitted_at, h1_codebook_version | the participant's own label, when it was saved, coding-scheme version |

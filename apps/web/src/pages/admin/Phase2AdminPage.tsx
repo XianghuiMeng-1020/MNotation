@@ -20,6 +20,11 @@ export function Phase2AdminPage() {
   const [dash, setDash] = useState<any>(null);
   const [err, setErr] = useState("");
   const [saved, setSaved] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [liveConfigured, setLiveConfigured] = useState<boolean | null>(null);
+  useEffect(() => {
+    api.pingLlm().then((r: any) => setLiveConfigured(Boolean(r?.qwen || r?.openai || r?.custom) && !r?.force_mock)).catch(() => setLiveConfigured(null));
+  }, []);
   const [gen, setGen] = useState<string>("");
   const [exp, setExp] = useState<{ includeText: boolean; identify: boolean }>({ includeText: false, identify: false });
 
@@ -34,9 +39,14 @@ export function Phase2AdminPage() {
   useEffect(() => { void load(); }, [load]);
 
   const setSetting = async (patch: Partial<Phase2Settings>) => {
+    setState((st) => (st ? { ...st, settings: { ...st.settings, ...patch } } : st));
     try { await api.setPhase2Settings(projectId, patch); setSaved(true); setTimeout(() => setSaved(false), 1500); await load(); } catch (e) { setErr(describeApiError(e)); }
   };
-  const toggleOpen = async () => { try { await api.openPhase2(projectId, !state?.open); await load(); } catch (e) { setErr(describeApiError(e)); } };
+  const toggleOpen = async () => {
+    if (!state?.open && !confirmOpen) { setConfirmOpen(true); return; }
+    setConfirmOpen(false);
+    try { await api.openPhase2(projectId, !state?.open); await load(); } catch (e) { setErr(describeApiError(e)); }
+  };
   const generate = async (c: "prompt1" | "prompt2") => {
     setGen("…");
     try { const r: any = await api.generateProposalBatch(projectId, { prompt_condition: c }); setGen(t("adm2.generateResult", { ok: r.ok, total: r.total, failed: r.failed.length })); } catch (e) { setGen(describeApiError(e)); }
@@ -60,15 +70,27 @@ export function Phase2AdminPage() {
 
       <section className="card">
         <h3>{t("adm2.status")}</h3>
-        <p data-testid="p2-status"><strong>{state?.open ? t("adm2.statusOpen") : t("adm2.statusClosed")}</strong>{state?.opened_at && <span className="muted"> · {t("adm2.openedAt", { when: state.opened_at })}</span>}</p>
-        <button className="btn primary" onClick={toggleOpen} data-testid="toggle-open">{state?.open ? t("adm2.close") : t("adm2.open")}</button>
+        <p data-testid="p2-status"><strong>{state?.open ? t("adm2.statusOpen") : t("adm2.statusClosed")}</strong>{state?.opened_at && <span className="muted"> · {t("adm2.openedAt", { when: new Date(state.opened_at).toLocaleString() })}</span>}</p>
+        <button className="btn primary" onClick={toggleOpen} disabled={confirmOpen} data-testid="toggle-open">{state?.open ? t("adm2.close") : t("adm2.open")}</button>
+        {confirmOpen && (
+          <div className="notice-box" role="alertdialog" aria-label={t("adm2.openConfirmTitle")} data-testid="open-confirm">
+            <p style={{ margin: "0 0 8px" }}><strong>{t("adm2.openConfirmTitle")}</strong> {t("adm2.openConfirmBody")}</p>
+            <div className="btn-group">
+              <button className="btn primary" onClick={() => void toggleOpen()} data-testid="confirm-open">{t("adm2.openConfirmYes")}</button>
+              <button className="btn" onClick={() => setConfirmOpen(false)}>{t("common.cancel")}</button>
+            </div>
+          </div>
+        )}
         <p className="muted">{t("adm2.openHint")}</p>
         <label>{t("adm2.provider")}{" "}
           <select value={s?.llm_provider ?? "live"} onChange={(e) => void setSetting({ llm_provider: e.target.value as "mock" | "live" })} data-testid="set-provider">
             <option value="mock">{t("adm2.provider.mock")}</option>
-            <option value="live">{t("adm2.provider.live")}</option>
+            <option value="live">{t("adm2.provider.live")}{liveConfigured === false ? ` — ${t("adm2.provider.liveMissing")}` : ""}</option>
           </select>
         </label>
+        {liveConfigured === false && (s?.llm_provider ?? "live") === "live" && (
+          <p className="notice-box" role="status" data-testid="live-missing">{t("adm2.provider.liveMissingHint")}</p>
+        )}
         <label style={{ display: "block", marginTop: 8 }}>{t("adm2.contextScope")}{" "}
           <select value={s?.llm_context_scope ?? "document"} onChange={(e) => void setSetting({ llm_context_scope: e.target.value as "document" | "unit" })} data-testid="set-context-scope">
             <option value="document">{t("adm2.contextScope.document")}</option>
@@ -126,6 +148,7 @@ export function Phase2AdminPage() {
 
       <section className="card">
         <h3>{t("adm2.export")}</h3>
+        <p className="muted">{t("adm2.export.columnsDoc")} <a href="https://github.com/XianghuiMeng-1020/MNotation/tree/main/docs" target="_blank" rel="noreferrer">docs/DATA_DICTIONARY.md</a></p>
         <label className="check"><input type="checkbox" checked={exp.includeText} onChange={(e) => setExp({ ...exp, includeText: e.target.checked })} /> {t("adm2.export.includeText")}</label>
         <label className="check"><input type="checkbox" checked={exp.identify} onChange={(e) => setExp({ ...exp, identify: e.target.checked })} data-testid="export-identify" /> {t("adm2.export.identify")}</label>
         {(["units", "proposals", "reannotations", "legacy"] as const).map((tb) => (

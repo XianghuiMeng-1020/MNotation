@@ -141,7 +141,7 @@ export function DataUploader({ onSelected, disabled }: Props) {
       {result && (
         <div style={{ marginTop: "0.75rem" }} data-testid="import-result">
           {ok ? (
-            <p style={{ color: "var(--accent)", fontWeight: 600 }}>{t("import.ok", { n: result.stats.records })}</p>
+            <p style={{ color: "var(--accent)", fontWeight: 600 }}>{t(result.issues.some((i) => i.severity === "warning") ? "import.okWarnings" : "import.ok", { n: result.stats.records })}</p>
           ) : (
             <p style={{ color: "#ef4444", fontWeight: 600 }}>{t("import.failed")}</p>
           )}

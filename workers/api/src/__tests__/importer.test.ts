@@ -214,3 +214,19 @@ describe("json shapes", () => {
     expect(r.issues.filter((i) => i.severity === "error").map((i) => i.line)).toEqual([2, 3]);
   });
 });
+
+describe("text column guess", () => {
+  const csv = (t: string) => parseImport("csv", new TextEncoder().encode(t));
+  it("never codes an identifier column; picks the column with the longest text and says so", () => {
+    const r = csv("id,comment\nr1,The course pace was too fast for me.\nr2,I liked the weekly quizzes a lot.");
+    expect(r.ok).toBe(true);
+    expect(r.textColumn).toBe("comment");
+    expect(codes(r)).toContain("TEXT_COLUMN_GUESSED");
+    expect(csv("student_id,answer_cn\nS1,我觉得这门课很有帮助\nS2,作业太多了").textColumn).toBe("answer_cn");
+  });
+  it("refuses a file whose columns are only identifiers or single tokens", () => {
+    const r = csv("id,label\ns01,POSITIVE\ns02,NEGATIVE");
+    expect(r.ok).toBe(false);
+    expect(codes(r)).toContain("NO_TEXT_COLUMN");
+  });
+});

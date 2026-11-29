@@ -14,7 +14,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     } catch {
       /* */
     }
-    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    // Light unless the user picked dark with the theme toggle: several older pages are only legible in the light palette.
+    return "light";
   });
 
   useEffect(() => {
