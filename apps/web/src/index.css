@@ -1997,7 +1997,12 @@ html[data-theme="dark"] body {
 .export-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
 .export-row > span { min-width: 220px; }
 .btn-group { display: flex; flex-wrap: wrap; gap: 8px; }
+.signed-in-as { max-width: min(40vw, 320px); }
 @media (max-width: 640px) {
+  /* no room for the account next to the controls: it gets its own line */
+  .top-nav { flex-wrap: wrap; height: auto; min-height: 56px; row-gap: 4px; padding-top: 6px; padding-bottom: 6px; }
+  .top-nav .account-menu { order: 10; flex-basis: 100%; justify-content: space-between; margin-right: 0 !important; }
+  .top-nav .signed-in-as { max-width: none; flex: 1 1 auto; }
   .toolbar, .btn-group { flex-direction: column; align-items: stretch; }
   .btn-group .btn, .toolbar .btn { width: 100%; min-height: 44px; }
   .export-row > span { min-width: 100%; }
@@ -2047,3 +2052,9 @@ html[data-theme="dark"] {
 }
 html[data-theme="dark"] .top-nav .lang-switcher select { background: var(--input-bg); color: var(--color-text); }
 html[data-theme="dark"] .chip-demo { color: #fcd34d; }
+html[data-theme="dark"] .top-nav { background: rgba(15, 23, 42, 0.9); }
+html[data-theme="dark"] .progress-header { background: rgba(15, 23, 42, 0.85); }
+html[data-theme="dark"] .segmented,
+html[data-theme="dark"] .admin-nav,
+html[data-theme="dark"] .prompt-preview,
+html[data-theme="dark"] .welcome-step { background: var(--color-surface); }

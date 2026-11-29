@@ -151,7 +151,7 @@ export function DataUploader({ onSelected, disabled }: Props) {
       <div style={{ marginTop: "1rem", fontSize: "0.85rem" }}>
         <strong>{t("import.examples")}:</strong>{" "}
         {examples.map(([path, label]) => (
-          <span key={path} style={{ marginRight: 12, whiteSpace: "nowrap" }}>
+          <span key={path} style={{ marginRight: 12, display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 4, maxWidth: "100%" }}>
             <a href={`/examples/${path}`} download>{label}</a>{" "}
             <button type="button" className="btn" style={{ padding: "0 6px", fontSize: "0.75rem" }} disabled={disabled || loading} onClick={() => void loadExample(path)}>
               {t("import.useExample")}

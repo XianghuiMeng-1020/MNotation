@@ -115,10 +115,15 @@ export function LabelingPage() {
           <p style={{ color: "var(--color-text-muted)", marginTop: 8 }}>
             {t("labeling.progress")}: {progress.done}/{progress.total}
           </p>
+          {phase === "normal" && (
+            <Link to={`/projects/${projectId}/review`} className="btn primary full-width lg" style={{ marginTop: 20, textDecoration: "none" }} data-testid="done-to-phase2">
+              {t("p2.title")} →
+            </Link>
+          )}
           <Link
             to={`/projects/${projectId}/visualization`}
-            className="btn primary full-width lg"
-            style={{ marginTop: 20, textDecoration: "none" }}
+            className={`btn full-width lg${phase === "normal" ? "" : " primary"}`}
+            style={{ marginTop: phase === "normal" ? 10 : 20, textDecoration: "none" }}
           >
             {t("projects.visualization")} →
           </Link>

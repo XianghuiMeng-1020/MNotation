@@ -72,6 +72,7 @@ test("fresh user: sees who is signed in, needs two codes to create a project, ne
   const email = `e2e-fresh-${Date.now()}@example.org`;
   await login(page, "fresh", "en", email);
   await expect(page.getByTestId("signed-in-as")).toContainText(email);
+  await expect(page.getByTestId("signed-in-as")).toBeVisible();
   await expectNoHorizontalOverflow(page, "header with a long e-mail");
 
   await page.goto("/projects/new");
@@ -91,6 +92,7 @@ test("fresh user: sees who is signed in, needs two codes to create a project, ne
   await page.getByTestId("wiz-create").click();
   await page.waitForURL(/\/projects\/prj_[0-9a-f-]+$/);
   const id = page.url().split("/").pop()!;
+  await expect(page.getByRole("link", { name: "Phase 2 controls & dashboard" })).toBeVisible(); // the owner can reach the controls from the project page
 
   await page.goto(`/projects/${id}/label`);
   await expect(page.getByTestId("label-POSITIVE")).toBeVisible();
@@ -100,6 +102,9 @@ test("fresh user: sees who is signed in, needs two codes to create a project, ne
   await page.getByTestId("sign-out").click();
   await page.waitForURL("**/login");
   expect((await page.request.get("/api/auth/me")).status()).toBe(401);
+  // a project link opened after signing out leads to the sign-in page, not to the page with an error
+  await page.goto(`/projects/${id}/review/admin`);
+  await page.waitForURL("**/login");
   expect(bad).toEqual([]);
 });
 
@@ -113,6 +118,7 @@ async function createProject(page: Page, m: (typeof MODES)[number], tag: string)
   await expect(page.getByTestId("upload-selected")).toContainText("✓");
   await expect(page.getByTestId("import-result")).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
+  await expectNoHorizontalOverflow(page, "upload step");
   await page.getByTestId("wiz-next").click();
   await page.getByTestId("chunk-mode").selectOption(m.chunk);
   await page.getByTestId("wiz-next").click();
@@ -142,6 +148,20 @@ test("coding page: a codebook request that fails shows an error with a retry, ne
   await expect(page.getByTestId("labeling-error")).toHaveCount(0);
   expect(failed).toBe(2);
   expect(bad).toEqual([]);
+});
+
+test("dark theme: the top bar and the coding page's progress bar are dark, so their light text stays readable", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("mnotation_theme", "dark"));
+  await login(page, "dark");
+  const id = await createProject(page, MODES[0], "dark");
+  await page.goto(`/projects/${id}/label`);
+  await expect(page.getByTestId("label-POSITIVE")).toBeVisible();
+  const lum = (sel: string) => page.locator(sel).first().evaluate((el) => {
+    const [r, g, b] = getComputedStyle(el).backgroundColor.match(/[\d.]+/g)!.map(Number);
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  });
+  expect(await lum(".top-nav")).toBeLessThan(0.3);
+  expect(await lum(".progress-header")).toBeLessThan(0.3);
 });
 
 async function labelEverything(page: Page, id: string) {

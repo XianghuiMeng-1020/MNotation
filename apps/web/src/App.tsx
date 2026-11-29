@@ -53,6 +53,17 @@ function LegacyLlmRedirect() {
   return <Navigate to={`/projects/${projectId}/review`} replace />;
 }
 
+/** Project pages need a session. The page renders at once; if the server says nobody is signed in, go to the sign-in page. */
+function RequireSignIn({ children }: { children: ReactElement }) {
+  const [signedOut, setSignedOut] = useState(false);
+  useEffect(() => {
+    let live = true;
+    api.me().catch((e) => { if (live && e?.status === 401) setSignedOut(true); });
+    return () => { live = false; };
+  }, []);
+  return signedOut ? <Navigate to="/login" replace /> : children;
+}
+
 /** The V1 workshop tool talks to a separate hosted backend that this repository does not contain.
  *  Off by default (VITE_ENABLE_V1_WORKSHOP=true enables it for deployments that proxy to that backend). */
 const V1_WORKSHOP = import.meta.env.VITE_ENABLE_V1_WORKSHOP === "true";
@@ -92,8 +103,8 @@ function AccountMenu() {
   }, [location.pathname]);
   if (!email) return null;
   return (
-    <span style={{ display: "inline-flex", alignItems: "center", gap: 8, marginRight: 8, minWidth: 0, flexShrink: 1 }}>
-      <span data-testid="signed-in-as" title={email} style={{ fontSize: 12, color: "var(--text-secondary)", minWidth: 0, maxWidth: "min(40vw, 320px)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t("auth.signedInAs", { email })}</span>
+    <span className="account-menu" style={{ display: "inline-flex", alignItems: "center", gap: 8, marginRight: 8, minWidth: 0, flexShrink: 1 }}>
+      <span data-testid="signed-in-as" className="signed-in-as" title={email} style={{ fontSize: 12, color: "var(--text-secondary)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t("auth.signedInAs", { email })}</span>
       <button type="button" className="btn sm" data-testid="sign-out" onClick={async () => {
         try { await api.logout(); } finally { setEmail(null); nav("/login"); }
       }}>{t("auth.signOut")}</button>
@@ -210,24 +221,24 @@ function App() {
         <Route path="/" element={<HomePage />} />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/projects" element={<ProjectListPage />} />
-        <Route path="/projects/new" element={<CreateProjectPage />} />
-        <Route path="/projects/:projectId" element={<ProjectDetailPage />} />
-        <Route path="/projects/:projectId/settings" element={<ProjectSettingsPage />} />
-        <Route path="/projects/:projectId/welcome" element={<V2WelcomePage />} />
-        <Route path="/projects/:projectId/label" element={<LabelingPage />} />
-        <Route path="/projects/:projectId/review" element={<Phase2ReviewPage />} />
-        <Route path="/projects/:projectId/review/admin" element={<Phase2AdminPage />} />
-        <Route path="/projects/:projectId/reannotate" element={<ReannotatePage />} />
-        <Route path="/projects/:projectId/llm" element={<LegacyLlmRedirect />} />
-        <Route path="/projects/:projectId/conflicts" element={<ConflictResolutionPage />} />
-        <Route path="/projects/:projectId/visualization" element={<VisualizationPage />} />
-        <Route path="/projects/:projectId/survey" element={<SurveyPage />} />
-        <Route path="/projects/:projectId/irr" element={<IrrAnalysisPage />} />
-        <Route path="/projects/:projectId/export" element={<ExportPage />} />
-        <Route path="/projects/:projectId/productivity" element={<ProductivityPage />} />
-        <Route path="/projects/:projectId/data-items" element={<DataItemsListPage />} />
-        <Route path="/projects/:projectId/admin" element={<AdminDashboardPage />} />
-        <Route path="/projects/:projectId/admin/config" element={<V1AdminConfigPage />} />
+        <Route path="/projects/new" element={<RequireSignIn><CreateProjectPage /></RequireSignIn>} />
+        <Route path="/projects/:projectId" element={<RequireSignIn><ProjectDetailPage /></RequireSignIn>} />
+        <Route path="/projects/:projectId/settings" element={<RequireSignIn><ProjectSettingsPage /></RequireSignIn>} />
+        <Route path="/projects/:projectId/welcome" element={<RequireSignIn><V2WelcomePage /></RequireSignIn>} />
+        <Route path="/projects/:projectId/label" element={<RequireSignIn><LabelingPage /></RequireSignIn>} />
+        <Route path="/projects/:projectId/review" element={<RequireSignIn><Phase2ReviewPage /></RequireSignIn>} />
+        <Route path="/projects/:projectId/review/admin" element={<RequireSignIn><Phase2AdminPage /></RequireSignIn>} />
+        <Route path="/projects/:projectId/reannotate" element={<RequireSignIn><ReannotatePage /></RequireSignIn>} />
+        <Route path="/projects/:projectId/llm" element={<RequireSignIn><LegacyLlmRedirect /></RequireSignIn>} />
+        <Route path="/projects/:projectId/conflicts" element={<RequireSignIn><ConflictResolutionPage /></RequireSignIn>} />
+        <Route path="/projects/:projectId/visualization" element={<RequireSignIn><VisualizationPage /></RequireSignIn>} />
+        <Route path="/projects/:projectId/survey" element={<RequireSignIn><SurveyPage /></RequireSignIn>} />
+        <Route path="/projects/:projectId/irr" element={<RequireSignIn><IrrAnalysisPage /></RequireSignIn>} />
+        <Route path="/projects/:projectId/export" element={<RequireSignIn><ExportPage /></RequireSignIn>} />
+        <Route path="/projects/:projectId/productivity" element={<RequireSignIn><ProductivityPage /></RequireSignIn>} />
+        <Route path="/projects/:projectId/data-items" element={<RequireSignIn><DataItemsListPage /></RequireSignIn>} />
+        <Route path="/projects/:projectId/admin" element={<RequireSignIn><AdminDashboardPage /></RequireSignIn>} />
+        <Route path="/projects/:projectId/admin/config" element={<RequireSignIn><V1AdminConfigPage /></RequireSignIn>} />
 
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

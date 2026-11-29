@@ -16,6 +16,11 @@ export function ProjectDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [chatOpen, setChatOpen] = useState(false);
+  const [isManager, setIsManager] = useState(false);
+  useEffect(() => {
+    if (!projectId) return;
+    api.getPhase2State(projectId).then((st) => setIsManager(st.role === "owner" || st.role === "admin")).catch(() => setIsManager(false));
+  }, [projectId]);
 
   useEffect(() => {
     if (!projectId) return;
@@ -36,6 +41,7 @@ export function ProjectDetailPage() {
     { icon: "👋", label: t("projects.welcome"), to: `/projects/${projectId}/welcome` },
     { icon: "🏷️", label: t("projects.startLabeling"), to: `/projects/${projectId}/label`, primary: true },
     { icon: "🤖", label: t("p2.title"), to: `/projects/${projectId}/review` },
+    ...(isManager ? [{ icon: "🎛️", label: t("p2.manage"), to: `/projects/${projectId}/review/admin` }] : []),
     { icon: "🔁", label: t("p2.reannotate"), to: `/projects/${projectId}/reannotate` },
     { icon: "📊", label: t("projects.viewIrr"), to: `/projects/${projectId}/irr` },
     { icon: "⚡", label: t("projects.resolveConflicts"), to: `/projects/${projectId}/conflicts` },

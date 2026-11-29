@@ -154,10 +154,6 @@ export function Phase2ReviewPage() {
     }
   };
 
-  const openPhase2 = async () => {
-    try { await api.openPhase2(projectId, true); await load(false); } catch (e) { setFatal(describeApiError(e)); }
-  };
-
   const isManager = state?.role === "owner" || state?.role === "admin";
   const done = state?.my.h2_done ?? 0;
   const total = state?.my.h1_done ?? 0;
@@ -194,10 +190,10 @@ export function Phase2ReviewPage() {
       ) : state && !state.open ? (
         <div className="card" data-testid="p2-closed">
           <h3 style={{ marginTop: 0 }}>{t("p2.closedTitle")}</h3>
-          <p>{t("p2.closedBody")}</p>
+          <p>{t(isManager ? "p2.closedBodyManager" : "p2.closedBody")}</p>
           <div className="btn-group">
             <Link className="btn primary" to={`/projects/${projectId}/label`}>{t("p2.goPhase1")}</Link>
-            {isManager && <button className="btn" onClick={openPhase2} data-testid="p2-open-now">{t("p2.openNow")}</button>}
+            {isManager && <Link className="btn" to={`/projects/${projectId}/review/admin`} data-testid="p2-open-now">{t("p2.openNow")}</Link>}
           </div>
         </div>
       ) : state ? (

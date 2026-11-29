@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, describeApiError, type EdAlParamsBody, type Phase2Settings, type Phase2State } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
+import dataDictionary from "../../../../../docs/DATA_DICTIONARY.md?raw";
 
 const TRANSITIONS = ["initial_agreement_retained", "alignment_after_disagreement", "initial_human_label_retained", "alternative_label_selected", "departure_after_agreement"];
 const INDEPENDENCE = ["before_first_ai_exposure", "no_ai_exposure_recorded", "after_first_ai_exposure", "unverified_legacy"];
@@ -150,7 +151,11 @@ export function Phase2AdminPage() {
 
       <section className="card">
         <h3>{t("adm2.export")}</h3>
-        <p className="muted">{t("adm2.export.columnsDoc")} <a href="https://github.com/XianghuiMeng-1020/MNotation/tree/main/docs" target="_blank" rel="noreferrer">docs/DATA_DICTIONARY.md</a></p>
+        <p className="muted">{t("adm2.export.columnsDoc")}</p>
+        <details data-testid="data-dictionary">
+          <summary>{t("adm2.export.columnsShow")}</summary>
+          <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontSize: 12, maxHeight: 360, overflowY: "auto" }}>{dataDictionary}</pre>
+        </details>
         <label className="check"><input type="checkbox" checked={exp.includeText} onChange={(e) => setExp({ ...exp, includeText: e.target.checked })} /> {t("adm2.export.includeText")}</label>
         <label className="check"><input type="checkbox" checked={exp.identify} onChange={(e) => setExp({ ...exp, identify: e.target.checked })} data-testid="export-identify" /> {t("adm2.export.identify")}</label>
         {(["units", "proposals", "reannotations", "legacy"] as const).map((tb) => (
