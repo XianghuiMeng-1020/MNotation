@@ -9,6 +9,7 @@
 | "Too many failed attempts…" | 10 failed sign-ins for that e-mail within 15 minutes | Wait 15 minutes. |
 | "For your first sign-in, choose a password of at least 10 characters" | The account has no password yet | Choose one (10–256 characters) and remember it. |
 | Phase 2 page says "not open yet" | The owner has not opened Phase 2 | Owner: *Phase 2 controls & dashboard* (project page) → choose the provider → *Open Phase 2* → *Yes, open Phase 2*. |
+| *Open Phase 2* is greyed out, with "Opening Phase 2 freezes all Phase 1 labels, so it is only possible with a provider that can make suggestions…" | The provider is *Live* but this server has no provider key | Choose *Demonstration (no network, no key)*, or configure a provider (see `.dev.vars.example` / DEPLOYMENT.md), then open Phase 2. |
 | "No language-model provider is configured" | No key set and the project is not in mock mode | Set a provider key (see `.dev.vars.example`) or choose *Demonstration (no network, no key)* in *Phase 2 controls & dashboard*. |
 | Suggestion fails with rate-limit / timeout / auth error | The provider answered with 429 / was slow / rejected the key | Retry the unit later; nothing was recorded. An unusable model answer is stored as `invalid_output` and never offered as a label. |
 | "The list was reloaded because it changed on the server" | Another tab or a retry already changed state | Check the reloaded list; decisions already recorded are final. |
