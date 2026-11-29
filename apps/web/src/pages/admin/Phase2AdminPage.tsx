@@ -7,6 +7,25 @@ import dataDictionary from "../../../../../docs/DATA_DICTIONARY.md?raw";
 const TRANSITIONS = ["initial_agreement_retained", "alignment_after_disagreement", "initial_human_label_retained", "alternative_label_selected", "departure_after_agreement"];
 const INDEPENDENCE = ["before_first_ai_exposure", "no_ai_exposure_recorded", "after_first_ai_exposure", "unverified_legacy"];
 
+/** `docs/DATA_DICTIONARY.md` is one two-column Markdown table plus a heading and notes; render just that, code spans as code. */
+function withCode(text: string) {
+  return text.split("`").map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part));
+}
+function DataDictionary({ md }: { md: string }) {
+  const lines = md.split("\n").map((l) => l.trim()).filter(Boolean);
+  const rows = lines.filter((l) => l.startsWith("|") && !/^\|\s*-/.test(l)).map((l) => l.replace(/^\||\|$/g, "").split("|").map((c) => c.trim()));
+  const [head, ...body] = rows;
+  return (
+    <div style={{ fontSize: 13 }}>
+      {lines.filter((l) => !l.startsWith("|")).map((l, i) => (l.startsWith("#") ? <p key={i}><strong>{withCode(l.replace(/^#+\s*/, ""))}</strong></p> : <p key={i}>{withCode(l)}</p>))}
+      <table className="data-dictionary-table">
+        <thead><tr>{head?.map((c, i) => <th key={i}>{withCode(c)}</th>)}</tr></thead>
+        <tbody>{body.map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j}>{withCode(c)}</td>)}</tr>)}</tbody>
+      </table>
+    </div>
+  );
+}
+
 function download(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -57,6 +76,8 @@ export function Phase2AdminPage() {
   };
 
   const s = state?.settings;
+  // Opening freezes Phase 1 for good, so it is not offered while the chosen provider cannot produce any suggestion.
+  const openBlocked = !state?.open && liveConfigured === false && (s?.llm_provider ?? "live") === "live";
   const kap = (k: any) => (k?.kappa == null ? t("adm2.dash.kappaUndefined") : Number(k.kappa).toFixed(3));
   const renderToggle = (k: keyof Phase2Settings, label: string) => (
     <label key={k} className="check"><input type="checkbox" checked={Boolean(s?.[k])} onChange={(e) => void setSetting({ [k]: e.target.checked } as any)} data-testid={`set-${k}`} /> {label}</label>
@@ -73,7 +94,8 @@ export function Phase2AdminPage() {
       <section className="card">
         <h3>{t("adm2.status")}</h3>
         <p data-testid="p2-status"><strong>{state?.open ? t("adm2.statusOpen") : t("adm2.statusClosed")}</strong>{state?.opened_at && <span className="muted"> · {t("adm2.openedAt", { when: new Date(state.opened_at).toLocaleString() })}</span>}</p>
-        <button className="btn primary" onClick={toggleOpen} disabled={confirmOpen} data-testid="toggle-open">{state?.open ? t("adm2.close") : t("adm2.open")}</button>
+        <button className="btn primary" onClick={toggleOpen} disabled={confirmOpen || openBlocked} data-testid="toggle-open">{state?.open ? t("adm2.close") : t("adm2.open")}</button>
+        {openBlocked && <p className="notice-box" role="status" data-testid="open-blocked">{t("adm2.openBlockedLive")}</p>}
         {confirmOpen && (
           <div className="notice-box" role="alertdialog" aria-label={t("adm2.openConfirmTitle")} data-testid="open-confirm">
             <p style={{ margin: "0 0 8px" }}><strong>{t("adm2.openConfirmTitle")}</strong> {t("adm2.openConfirmBody")}</p>
@@ -154,7 +176,7 @@ export function Phase2AdminPage() {
         <p className="muted">{t("adm2.export.columnsDoc")}</p>
         <details data-testid="data-dictionary">
           <summary>{t("adm2.export.columnsShow")}</summary>
-          <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontSize: 12, maxHeight: 360, overflowY: "auto" }}>{dataDictionary}</pre>
+          <div style={{ maxHeight: 420, overflowY: "auto" }}><DataDictionary md={dataDictionary} /></div>
         </details>
         <label className="check"><input type="checkbox" checked={exp.includeText} onChange={(e) => setExp({ ...exp, includeText: e.target.checked })} /> {t("adm2.export.includeText")}</label>
         <label className="check"><input type="checkbox" checked={exp.identify} onChange={(e) => setExp({ ...exp, identify: e.target.checked })} data-testid="export-identify" /> {t("adm2.export.identify")}</label>

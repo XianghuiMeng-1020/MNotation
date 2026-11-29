@@ -215,6 +215,9 @@ for (const m of MODES) {
     // administrator: use the deterministic placeholder provider, open Phase 2
     await page.goto(`/projects/${id}/review/admin`);
     await expect(page.getByTestId("phase2-admin")).toBeVisible();
+    // no key on this server: Phase 2 (which freezes Phase 1) cannot be opened with the live provider
+    await expect(page.getByTestId("toggle-open")).toBeDisabled();
+    await expect(page.getByTestId("open-blocked")).toBeVisible();
     await page.getByTestId("set-provider").selectOption("mock");
     await page.getByTestId("toggle-open").click();
     await page.getByTestId("confirm-open").click();
@@ -263,6 +266,8 @@ for (const m of MODES) {
     await expectNoHorizontalOverflow(page, "admin page");
     await expect(page.getByTestId("dash-override")).toHaveText("1");
     await expect(page.getByTestId("dash-bulk")).toHaveText(String(count - 2));
+    await page.getByTestId("data-dictionary").locator("summary").click();
+    await expect(page.getByTestId("data-dictionary").locator("td").filter({ hasText: /^source_id$/ })).toBeVisible();
     const [dl] = await Promise.all([page.waitForEvent("download"), page.getByTestId("export-units-csv").click()]);
     const csv = readFileSync((await dl.path())!, "utf8");
     const header = csv.replace(/^\uFEFF/, "").split("\n")[0];

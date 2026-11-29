@@ -1998,6 +1998,10 @@ html[data-theme="dark"] body {
 .export-row > span { min-width: 220px; }
 .btn-group { display: flex; flex-wrap: wrap; gap: 8px; }
 .signed-in-as { max-width: min(40vw, 320px); }
+.data-dictionary-table { border-collapse: collapse; width: 100%; }
+.data-dictionary-table th, .data-dictionary-table td { border: 1px solid var(--color-border-solid); padding: 4px 6px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.data-dictionary-table td:first-child { width: 30%; }
+html[data-theme="dark"] .segmented-btn.active { color: #c7d2fe; }
 @media (max-width: 640px) {
   /* no room for the account next to the controls: it gets its own line */
   .top-nav { flex-wrap: wrap; height: auto; min-height: 56px; row-gap: 4px; padding-top: 6px; padding-bottom: 6px; }
