@@ -6,6 +6,7 @@ import { adminLocalePack } from "./locales/admin";
 import { irrLocalePack } from "./locales/irr";
 import { chatLocalePack } from "./locales/chat";
 import { importLocalePack } from "./locales/import";
+import { phase2LocalePack } from "./locales/phase2";
 
 export type Locale = "zh-Hans" | "zh-Hant" | "en";
 
@@ -1853,11 +1854,14 @@ const messages: Record<Locale, Dict> = {
   }
 };
 
-for (const pack of [commonLocalePack, projectsLocalePack, labelingLocalePack, adminLocalePack, irrLocalePack, chatLocalePack, importLocalePack]) {
+for (const pack of [commonLocalePack, projectsLocalePack, labelingLocalePack, adminLocalePack, irrLocalePack, chatLocalePack, importLocalePack, phase2LocalePack]) {
   Object.assign(messages["zh-Hans"], pack["zh-Hans"]);
   Object.assign(messages["zh-Hant"], pack["zh-Hant"]);
   Object.assign(messages.en, pack.en);
 }
+
+/** Exposed for the completeness test only. */
+export const __allMessages = messages;
 
 if (typeof import.meta !== "undefined" && import.meta.env?.DEV) {
   const localeKeys = {

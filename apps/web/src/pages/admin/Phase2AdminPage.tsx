@@ -1,0 +1,212 @@
+import { useCallback, useEffect, useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { api, describeApiError, type EdAlParamsBody, type Phase2Settings, type Phase2State } from "../../lib/api";
+import { useI18n } from "../../lib/i18n";
+
+const TRANSITIONS = ["initial_agreement_retained", "alignment_after_disagreement", "initial_human_label_retained", "alternative_label_selected", "departure_after_agreement"];
+const INDEPENDENCE = ["before_first_ai_exposure", "no_ai_exposure_recorded", "after_first_ai_exposure", "unverified_legacy"];
+
+function download(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function Phase2AdminPage() {
+  const { projectId = "" } = useParams();
+  const { t } = useI18n();
+  const [state, setState] = useState<Phase2State | null>(null);
+  const [dash, setDash] = useState<any>(null);
+  const [err, setErr] = useState("");
+  const [saved, setSaved] = useState(false);
+  const [gen, setGen] = useState<string>("");
+  const [exp, setExp] = useState<{ includeText: boolean; identify: boolean }>({ includeText: false, identify: false });
+
+  const load = useCallback(async () => {
+    try {
+      const st = await api.getPhase2State(projectId);
+      setState(st);
+      setDash(await api.getPhase2Dashboard(projectId));
+      setErr("");
+    } catch (e) { setErr(describeApiError(e)); }
+  }, [projectId]);
+  useEffect(() => { void load(); }, [load]);
+
+  const setSetting = async (patch: Partial<Phase2Settings>) => {
+    try { await api.setPhase2Settings(projectId, patch); setSaved(true); setTimeout(() => setSaved(false), 1500); await load(); } catch (e) { setErr(describeApiError(e)); }
+  };
+  const toggleOpen = async () => { try { await api.openPhase2(projectId, !state?.open); await load(); } catch (e) { setErr(describeApiError(e)); } };
+  const generate = async (c: "prompt1" | "prompt2") => {
+    setGen("…");
+    try { const r: any = await api.generateProposalBatch(projectId, { prompt_condition: c }); setGen(t("adm2.generateResult", { ok: r.ok, total: r.total, failed: r.failed.length })); } catch (e) { setGen(describeApiError(e)); }
+  };
+  const doExport = async (table: "units" | "proposals" | "legacy" | "reannotations", format: "csv" | "jsonl" | "json") => {
+    try { const r = await api.exportProvenance(projectId, { format, table, includeText: exp.includeText, identify: exp.identify }); download(r.blob, r.filename ?? `provenance-${table}.${format}`); } catch (e) { setErr(describeApiError(e)); }
+  };
+
+  const s = state?.settings;
+  const kap = (k: any) => (k?.kappa == null ? t("adm2.dash.kappaUndefined") : Number(k.kappa).toFixed(3));
+  const Toggle = ({ k, label }: { k: keyof Phase2Settings; label: string }) => (
+    <label className="check"><input type="checkbox" checked={Boolean(s?.[k])} onChange={(e) => void setSetting({ [k]: e.target.checked } as any)} data-testid={`set-${k}`} /> {label}</label>
+  );
+
+  return (
+    <div className="page" style={{ maxWidth: 860 }} data-testid="phase2-admin">
+      <Link to={`/projects/${projectId}`} style={{ fontSize: 13, color: "var(--color-text-muted)", textDecoration: "none" }}>← {t("adm2.back")}</Link>
+      <h1 style={{ fontSize: 22 }}>{t("adm2.title")}</h1>
+      {err && <div className="error-box" role="alert" data-testid="adm2-error">{err} <button className="btn sm" onClick={() => void load()}>{t("p2.retry")}</button></div>}
+      {saved && <div className="notice-box" role="status">{t("adm2.saved")}</div>}
+
+      <section className="card">
+        <h3>{t("adm2.status")}</h3>
+        <p data-testid="p2-status"><strong>{state?.open ? t("adm2.statusOpen") : t("adm2.statusClosed")}</strong>{state?.opened_at && <span className="muted"> · {t("adm2.openedAt", { when: state.opened_at })}</span>}</p>
+        <button className="btn primary" onClick={toggleOpen} data-testid="toggle-open">{state?.open ? t("adm2.close") : t("adm2.open")}</button>
+        <p className="muted">{t("adm2.openHint")}</p>
+        <label>{t("adm2.provider")}{" "}
+          <select value={s?.llm_provider ?? "live"} onChange={(e) => void setSetting({ llm_provider: e.target.value as "mock" | "live" })} data-testid="set-provider">
+            <option value="mock">{t("adm2.provider.mock")}</option>
+            <option value="live">{t("adm2.provider.live")}</option>
+          </select>
+        </label>
+      </section>
+
+      <section className="card">
+        <h3>{t("adm2.settings")}</h3>
+        <Toggle k="show_ai_explanation" label={t("adm2.showExplanation")} />
+        <Toggle k="show_ai_self_confidence" label={t("adm2.showConfidence")} />
+        <Toggle k="collect_human_explanation" label={t("adm2.collectExplanation")} />
+        <Toggle k="collect_human_confidence" label={t("adm2.collectConfidence")} />
+        <Toggle k="require_explanation_on_override" label={t("adm2.requireExplanation")} />
+      </section>
+
+      <section className="card">
+        <h3>{t("adm2.generate")}</h3>
+        <p className="muted">{t("adm2.generateHint")}</p>
+        <div className="btn-group">
+          <button className="btn" onClick={() => void generate("prompt1")} data-testid="gen-prompt1">{t("adm2.generateRun", { cond: t("p2.cond.prompt1") })}</button>
+          <button className="btn" onClick={() => void generate("prompt2")}>{t("adm2.generateRun", { cond: t("p2.cond.prompt2") })}</button>
+        </div>
+        {gen && <p role="status" data-testid="gen-result">{gen}</p>}
+      </section>
+
+      {dash && (
+        <section className="card" data-testid="dashboard">
+          <h3>{t("adm2.dashboard")}</h3>
+          <div className="stat-row">
+            <div><div className="stat">{dash.participants}</div>{t("adm2.dash.participants")}</div>
+            <div><div className="stat" data-testid="dash-h1">{dash.h1_total}</div>{t("adm2.dash.h1")}</div>
+            <div><div className="stat" data-testid="dash-h2">{dash.h2_total}</div>{t("adm2.dash.h2")}</div>
+            <div><div className="stat">{dash.h2_missing}</div>{t("adm2.dash.missing")}</div>
+          </div>
+          <h4>{t("adm2.dash.interactions")}</h4>
+          <ul>
+            <li>{t("adm2.dash.accept")}: <strong data-testid="dash-accept">{dash.interaction_counts.accept}</strong></li>
+            <li>{t("adm2.dash.override")}: <strong data-testid="dash-override">{dash.interaction_counts.override}</strong></li>
+            <li>{t("adm2.dash.bulk")}: <strong data-testid="dash-bulk">{dash.interaction_counts.bulk_accept}</strong></li>
+          </ul>
+          <h4>{t("adm2.dash.transitions")}</h4>
+          <ul>{TRANSITIONS.map((k) => <li key={k}>{t(`adm2.dash.t.${k}`)}: <strong>{dash.transition_counts[k]}</strong></li>)}</ul>
+          <h4>{t("adm2.dash.independence")}</h4>
+          <ul>{INDEPENDENCE.map((k) => <li key={k}>{t(`adm2.dash.i.${k}`)}: <strong data-testid={`indep-${k}`}>{dash.h1_independence_counts[k]}</strong></li>)}</ul>
+          <p className="muted">{t("adm2.dash.kappaNote")}</p>
+          <ul>
+            <li>{t("adm2.dash.kappaH1", { k: kap(dash.h1_vs_ai), n: dash.h1_vs_ai.n })}</li>
+            <li>{t("adm2.dash.kappaH2", { k: kap(dash.h2_vs_ai), n: dash.h2_vs_ai.n })}</li>
+          </ul>
+        </section>
+      )}
+
+      <section className="card">
+        <h3>{t("adm2.export")}</h3>
+        <label className="check"><input type="checkbox" checked={exp.includeText} onChange={(e) => setExp({ ...exp, includeText: e.target.checked })} /> {t("adm2.export.includeText")}</label>
+        <label className="check"><input type="checkbox" checked={exp.identify} onChange={(e) => setExp({ ...exp, identify: e.target.checked })} data-testid="export-identify" /> {t("adm2.export.identify")}</label>
+        {(["units", "proposals", "reannotations", "legacy"] as const).map((tb) => (
+          <div key={tb} className="export-row">
+            <span>{t(`adm2.export.${tb}`)}</span>
+            {(["csv", "jsonl", "json"] as const).map((f) => <button key={f} className="btn sm" onClick={() => void doExport(tb, f)} data-testid={`export-${tb}-${f}`}>{t("adm2.export.download")} {f.toUpperCase()}</button>)}
+          </div>
+        ))}
+      </section>
+
+      <EdAlPanel projectId={projectId} />
+    </div>
+  );
+}
+
+function EdAlPanel({ projectId }: { projectId: string }) {
+  const { t } = useI18n();
+  const [p, setP] = useState<Record<keyof EdAlParamsBody, string>>({ candidate_k: "80", top_h: "40", sample_n: "3", active_m: "20", temperature: "0.7", seed: "" });
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [runId, setRunId] = useState("");
+  const [scores, setScores] = useState<any[]>([]);
+  const [results, setResults] = useState<any[]>([]);
+  const [published, setPublished] = useState<number | null>(null);
+
+  const loadResults = useCallback(async () => { try { setResults(((await api.getAlResults(projectId)) as any).units ?? []); } catch { setResults([]); } }, [projectId]);
+  useEffect(() => { void loadResults(); }, [loadResults]);
+
+  const run = async () => {
+    setBusy(true); setMsg(null); setPublished(null); setScores([]);
+    try {
+      const body: Partial<EdAlParamsBody> = {};
+      for (const k of Object.keys(p) as Array<keyof EdAlParamsBody>) if (p[k].trim() !== "") body[k] = Number(p[k]);
+      let r: any = await api.runEdAl(projectId, body);
+      setRunId(r.run_id);
+      let guard = 0;
+      while (r.status === "running" && guard++ < 500) {
+        setProgress({ done: r.progress?.scored ?? 0, total: r.progress?.total ?? 0 });
+        r = await api.stepEdAl(projectId, r.run_id);
+      }
+      setProgress(null);
+      const sc: any = await api.getAlScores(projectId, r.run_id);
+      setScores(sc.scores);
+      const st: any = await api.getAlStatus(projectId, r.run_id);
+      const warn = st.warnings?.length ? ` ${t("adm2.edal.warnings", { w: st.warnings.join(", ") })}` : "";
+      setMsg({ kind: "ok", text: t("adm2.edal.done", { n: st.selected }) + warn });
+    } catch (e) {
+      setProgress(null);
+      setMsg({ kind: "err", text: t("adm2.edal.failed", { msg: describeApiError(e) }) });
+    } finally { setBusy(false); }
+  };
+  const publish = async () => {
+    try { const r: any = await api.publishAl(projectId, runId || undefined); setPublished(r.selected); await loadResults(); } catch (e) { setMsg({ kind: "err", text: describeApiError(e) }); }
+  };
+  const field = (k: keyof EdAlParamsBody) => (
+    <label key={k} className="field">{t(`adm2.edal.param.${k}`)}
+      <input inputMode="decimal" value={p[k]} onChange={(e) => setP({ ...p, [k]: e.target.value })} data-testid={`edal-${k}`} />
+    </label>
+  );
+  const selected = scores.filter((s) => s.selected).sort((a, b) => a.selection_rank - b.selection_rank);
+  return (
+    <section className="card" id="edal" data-testid="edal-panel">
+      <h3>{t("adm2.edal")}</h3>
+      <p className="muted">{t("adm2.edal.intro")}</p>
+      <div className="grid-fields">{(["candidate_k", "top_h", "sample_n", "active_m", "temperature", "seed"] as const).map(field)}</div>
+      <button className="btn primary" onClick={() => void run()} disabled={busy} data-testid="edal-run">{busy ? t("p2.working") : t("adm2.edal.run")}</button>
+      {progress && <p role="status">{t("adm2.edal.running", progress)}</p>}
+      {msg && <div className={msg.kind === "ok" ? "notice-box" : "error-box"} role={msg.kind === "ok" ? "status" : "alert"} data-testid="edal-msg">{msg.text}</div>}
+      {selected.length > 0 && (
+        <>
+          <h4>{t("adm2.edal.scores")}</h4>
+          <div className="table-scroll">
+            <table className="table" data-testid="edal-table">
+              <thead><tr><th>{t("adm2.edal.colRank")}</th><th>{t("adm2.edal.colEntropy")}</th><th>{t("adm2.edal.colSamples")}</th><th>{t("adm2.edal.colText")}</th></tr></thead>
+              <tbody>{selected.map((s) => <tr key={s.item_id}><td>{s.selection_rank}</td><td>{Number(s.entropy).toFixed(3)}</td><td>{(s.sampled_labels ?? []).join(", ")}</td><td dir="auto">{String(s.text ?? "").slice(0, 120)}</td></tr>)}</tbody>
+            </table>
+          </div>
+          <button className="btn" onClick={() => void publish()} data-testid="edal-publish">{t("adm2.edal.publish")}</button>
+        </>
+      )}
+      {published != null && <p role="status" data-testid="edal-published">{t("adm2.edal.published", { n: published })}</p>}
+      {results.length > 0 && (
+        <>
+          <h4>{t("adm2.edal.results")}</h4>
+          <ul>{results.map((u) => <li key={u.item_id}>#{u.selection_rank} — {t("adm2.edal.resultLine", { n: u.n_reannotations })} {Object.entries(u.label_counts ?? {}).map(([l, n]) => `${l}:${n}`).join(" ")}</li>)}</ul>
+        </>
+      )}
+    </section>
+  );
+}

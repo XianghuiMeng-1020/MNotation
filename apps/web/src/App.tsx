@@ -1,5 +1,6 @@
-import { Suspense, lazy, useEffect, useRef } from "react";
-import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { Suspense, lazy, useEffect, useRef, type ReactElement } from "react";
+import { useI18n } from "./lib/i18n";
+import { Link, Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
 import "./App.css";
 import { AdminGuard } from "./components/AdminGuard";
 import { CommandPalette } from "./components/CommandPalette";
@@ -33,7 +34,9 @@ const ProjectDetailPage = lazy(() => import("./pages/projects/ProjectDetailPage"
 const CreateProjectPage = lazy(() => import("./pages/projects/CreateProjectPage").then((m) => ({ default: m.CreateProjectPage })));
 const ProjectSettingsPage = lazy(() => import("./pages/projects/ProjectSettingsPage").then((m) => ({ default: m.ProjectSettingsPage })));
 const LabelingPage = lazy(() => import("./pages/labeling/LabelingPage").then((m) => ({ default: m.LabelingPage })));
-const LlmLabelingPage = lazy(() => import("./pages/labeling/LlmLabelingPage").then((m) => ({ default: m.LlmLabelingPage })));
+const Phase2ReviewPage = lazy(() => import("./pages/labeling/Phase2ReviewPage").then((m) => ({ default: m.Phase2ReviewPage })));
+const ReannotatePage = lazy(() => import("./pages/labeling/ReannotatePage").then((m) => ({ default: m.ReannotatePage })));
+const Phase2AdminPage = lazy(() => import("./pages/admin/Phase2AdminPage").then((m) => ({ default: m.Phase2AdminPage })));
 const ConflictResolutionPage = lazy(() => import("./pages/labeling/ConflictResolutionPage").then((m) => ({ default: m.ConflictResolutionPage })));
 const V2WelcomePage = lazy(() => import("./pages/labeling/WelcomePage").then((m) => ({ default: m.WelcomePage })));
 const SurveyPage = lazy(() => import("./pages/labeling/SurveyPage").then((m) => ({ default: m.SurveyPage })));
@@ -43,6 +46,29 @@ const ExportPage = lazy(() => import("./pages/analysis/ExportPage").then((m) => 
 const AdminDashboardPage = lazy(() => import("./pages/admin/AdminDashboardPage").then((m) => ({ default: m.AdminDashboardPage })));
 const ProductivityPage = lazy(() => import("./pages/analysis/ProductivityPage").then((m) => ({ default: m.ProductivityPage })));
 const DataItemsListPage = lazy(() => import("./pages/projects/DataItemsListPage").then((m) => ({ default: m.DataItemsListPage })));
+
+/** The old /llm page called endpoints that no longer exist; bookmarks go to the Phase 2 review page. */
+function LegacyLlmRedirect() {
+  const { projectId = "" } = useParams();
+  return <Navigate to={`/projects/${projectId}/review`} replace />;
+}
+
+/** The V1 workshop tool talks to a separate hosted backend that this repository does not contain.
+ *  Off by default (VITE_ENABLE_V1_WORKSHOP=true enables it for deployments that proxy to that backend). */
+const V1_WORKSHOP = import.meta.env.VITE_ENABLE_V1_WORKSHOP === "true";
+function V1Gate({ children }: { children: ReactElement }) {
+  const { t } = useI18n();
+  if (V1_WORKSHOP) return children;
+  return (
+    <div className="page" style={{ maxWidth: 560 }} data-testid="v1-unavailable">
+      <div className="card">
+        <h2 style={{ marginTop: 0 }}>{t("v1.unavailableTitle")}</h2>
+        <p>{t("v1.unavailableBody")}</p>
+        <Link className="btn primary" to="/projects">{t("v1.unavailableCta")}</Link>
+      </div>
+    </div>
+  );
+}
 
 function ThemeToggle() {
   const { theme, toggle } = useTheme();
@@ -136,31 +162,31 @@ function App() {
       >
       <Routes>
         {/* ─── V1 User routes (original labeling tool) ─────────────── */}
-        <Route path="/welcome" element={<WelcomePage />} />
-        <Route path="/user/start" element={<UserStartPage />} />
-        <Route path="/user/normal/manual" element={<UserPhaseManualPage phase="normal" />} />
-        <Route path="/user/normal/llm" element={<UserNormalLlmPage />} />
-        <Route path="/user/visualization" element={<UserVisualizationPage />} />
+        <Route path="/welcome" element={<V1Gate><WelcomePage /></V1Gate>} />
+        <Route path="/user/start" element={<V1Gate><UserStartPage /></V1Gate>} />
+        <Route path="/user/normal/manual" element={<V1Gate><UserPhaseManualPage phase="normal" /></V1Gate>} />
+        <Route path="/user/normal/llm" element={<V1Gate><UserNormalLlmPage /></V1Gate>} />
+        <Route path="/user/visualization" element={<V1Gate><UserVisualizationPage /></V1Gate>} />
         {ENABLE_ACTIVE_LEARNING && (
           <>
-            <Route path="/user/active/manual" element={<UserActiveManualPage />} />
-            <Route path="/user/active/llm" element={<UserActiveLlmPage />} />
+            <Route path="/user/active/manual" element={<V1Gate><UserActiveManualPage /></V1Gate>} />
+            <Route path="/user/active/llm" element={<V1Gate><UserActiveLlmPage /></V1Gate>} />
           </>
         )}
-        <Route path="/user/survey" element={<UserSurveyPage />} />
+        <Route path="/user/survey" element={<V1Gate><UserSurveyPage /></V1Gate>} />
 
         {/* ─── V1 Admin routes ─────────────────────────────────────── */}
-        <Route path="/admin" element={<Navigate to="/admin/login" replace />} />
-        <Route path="/admin/login" element={<AdminLoginPage />} />
-        <Route path="/admin/dashboard" element={<AdminGuard><AdminDashboardNormalPage /></AdminGuard>} />
-        <Route path="/admin/dashboard/normal" element={<AdminGuard><AdminDashboardNormalPage /></AdminGuard>} />
-        <Route path="/admin/dashboard/overall" element={<AdminGuard><AdminDashboardOverallPage /></AdminGuard>} />
-        <Route path="/admin/config" element={<AdminGuard><V1AdminConfigPage /></AdminGuard>} />
-        <Route path="/admin/units" element={<AdminGuard><AdminUnitsPage /></AdminGuard>} />
-        <Route path="/admin/ops" element={<AdminGuard><AdminOpsPage /></AdminGuard>} />
+        <Route path="/admin" element={<V1Gate><Navigate to="/admin/login" replace /></V1Gate>} />
+        <Route path="/admin/login" element={<V1Gate><AdminLoginPage /></V1Gate>} />
+        <Route path="/admin/dashboard" element={<V1Gate><AdminGuard><AdminDashboardNormalPage /></AdminGuard></V1Gate>} />
+        <Route path="/admin/dashboard/normal" element={<V1Gate><AdminGuard><AdminDashboardNormalPage /></AdminGuard></V1Gate>} />
+        <Route path="/admin/dashboard/overall" element={<V1Gate><AdminGuard><AdminDashboardOverallPage /></AdminGuard></V1Gate>} />
+        <Route path="/admin/config" element={<V1Gate><AdminGuard><V1AdminConfigPage /></AdminGuard></V1Gate>} />
+        <Route path="/admin/units" element={<V1Gate><AdminGuard><AdminUnitsPage /></AdminGuard></V1Gate>} />
+        <Route path="/admin/ops" element={<V1Gate><AdminGuard><AdminOpsPage /></AdminGuard></V1Gate>} />
 
         {/* ─── V1 Share route ─────────────────────────────────────── */}
-        <Route path="/share/:token" element={<SharePage />} />
+        <Route path="/share/:token" element={<V1Gate><SharePage /></V1Gate>} />
 
         {/* ─── V2 Project routes (new multi-project features) ─────── */}
         <Route path="/" element={<HomePage />} />
@@ -171,7 +197,10 @@ function App() {
         <Route path="/projects/:projectId/settings" element={<ProjectSettingsPage />} />
         <Route path="/projects/:projectId/welcome" element={<V2WelcomePage />} />
         <Route path="/projects/:projectId/label" element={<LabelingPage />} />
-        <Route path="/projects/:projectId/llm" element={<LlmLabelingPage />} />
+        <Route path="/projects/:projectId/review" element={<Phase2ReviewPage />} />
+        <Route path="/projects/:projectId/review/admin" element={<Phase2AdminPage />} />
+        <Route path="/projects/:projectId/reannotate" element={<ReannotatePage />} />
+        <Route path="/projects/:projectId/llm" element={<LegacyLlmRedirect />} />
         <Route path="/projects/:projectId/conflicts" element={<ConflictResolutionPage />} />
         <Route path="/projects/:projectId/visualization" element={<VisualizationPage />} />
         <Route path="/projects/:projectId/survey" element={<SurveyPage />} />

@@ -30,12 +30,11 @@ export function HomePage() {
         >
           {t("home.getStarted")} →
         </button>
-        <button
-          className="btn full-width"
-          onClick={() => nav("/welcome")}
-        >
-          {t("home.tryDemo")}
-        </button>
+        {import.meta.env.VITE_ENABLE_V1_WORKSHOP === "true" && (
+          <button className="btn full-width" onClick={() => nav("/welcome")}>
+            {t("home.tryDemo")}
+          </button>
+        )}
       </div>
 
       {/* Features */}

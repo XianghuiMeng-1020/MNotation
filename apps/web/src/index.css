@@ -1967,3 +1967,32 @@ html[data-theme="dark"] body {
   box-shadow: var(--shadow-lg);
   padding: 16px;
 }
+
+/* ── Phase 2 review / admin / re-annotation ─────────────────────────────── */
+.muted { color: var(--color-text-muted); font-size: 13px; }
+.notice-box { background: var(--color-primary-light); border: 1px solid var(--color-border-solid); border-radius: 10px; padding: 10px 14px; margin: 10px 0; font-size: 14px; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 12px 0; }
+.unit-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.unit-card { display: flex; flex-direction: column; gap: 10px; }
+.unit-card.decided { opacity: 0.85; }
+.unit-text { font-size: 15px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.unit-meta, .proposal, .decision { display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+.proposal { border-left: 3px solid var(--color-primary); padding-left: 12px; }
+.decision { border-left: 3px solid var(--color-success); padding-left: 12px; }
+.chip-ai { background: var(--color-primary-light); color: var(--color-primary-dark); }
+.chip-demo { background: var(--color-warn-bg); color: #92400e; border: 1px solid var(--color-warn); }
+.dialog { position: sticky; top: 8px; z-index: 20; border: 2px solid var(--color-primary); }
+.check { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
+.inline { display: inline-flex; gap: 8px; align-items: center; }
+.grid-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 12px 0; }
+.field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.stat-row { display: flex; flex-wrap: wrap; gap: 24px; }
+.stat { font-size: 26px; font-weight: 700; }
+.export-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+.export-row > span { min-width: 220px; }
+.btn-group { display: flex; flex-wrap: wrap; gap: 8px; }
+@media (max-width: 640px) {
+  .toolbar, .btn-group { flex-direction: column; align-items: stretch; }
+  .btn-group .btn, .toolbar .btn { width: 100%; min-height: 44px; }
+  .export-row > span { min-width: 100%; }
+}

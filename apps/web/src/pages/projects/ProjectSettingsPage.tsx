@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { CodingSchemeEditor, type CodeLabel } from "../../components/CodingSchemeEditor";
 import { FewShotManager } from "../../components/FewShotManager";
 import { TeamManager } from "../../components/TeamManager";
-import { api } from "../../lib/api";
+import { api, ApiError } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { storage } from "../../lib/storage";
 
@@ -24,8 +24,6 @@ export function ProjectSettingsPage() {
   const [settings, setSettings] = useState<any>({});
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
-  const [alRunning, setAlRunning] = useState(false);
-  const [alDone, setAlDone] = useState(false);
   const [changeNote, setChangeNote] = useState("");
   const [v3Suggest, setV3Suggest] = useState<any>(null);
   const [v3Loading, setV3Loading] = useState(false);
@@ -94,17 +92,17 @@ export function ProjectSettingsPage() {
     } finally { setSaving(false); }
   };
 
-  const runAl = async () => {
-    setAlRunning(true);
-    try {
-      await api.runAl(projectId);
-      setAlDone(true);
-    } finally { setAlRunning(false); }
-  };
-
   const deleteProject = async () => {
     if (!window.confirm(t("projects.deleteConfirm"))) return;
-    await api.deleteProject(projectId);
+    try {
+      await api.deleteProject(projectId);
+    } catch (e) {
+      // a project with AI proposals / final decisions needs a second, explicit confirmation (export first)
+      if (e instanceof ApiError && e.code === "provenance_present") {
+        if (!window.confirm(t("p2.deleteProvenanceConfirm"))) return;
+        await api.deleteProject(projectId, true);
+      } else throw e;
+    }
     nav("/projects");
   };
 
@@ -378,19 +376,9 @@ export function ProjectSettingsPage() {
       {/* AL */}
       {tab === "al" && (
         <div className="card" style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
-          <p style={{ color: "var(--text-muted)", fontSize: "0.88rem" }}>
-            Trigger the active learning algorithm to identify high-uncertainty items for priority annotation.
-          </p>
-          {alDone && (
-            <div style={{ background: "rgba(34,197,94,0.1)", color: "#16a34a", borderRadius: "8px", padding: "0.6rem 1rem" }}>
-              ✓ {t("settings.alDone")}
-            </div>
-          )}
-          <button className="btn primary" onClick={runAl} disabled={alRunning}>
-            {alRunning ? t("settings.alRunning") : t("settings.alRun")}
-          </button>
-          <Link to={`/projects/${projectId}/admin`} className="btn">
-            {t("settings.alScores")}
+          <p style={{ color: "var(--text-muted)", fontSize: "0.88rem" }}>{t("adm2.edal.intro")}</p>
+          <Link to={`/projects/${projectId}/review/admin#edal`} className="btn primary" data-testid="al-open-panel">
+            {t("adm2.edal")}
           </Link>
         </div>
       )}
