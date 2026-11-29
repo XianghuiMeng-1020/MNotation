@@ -8,11 +8,12 @@ crons = ["0 4 * * *"]
 [vars]
 IDLE_THRESHOLD_MS = "10000"
 MIN_ACTIVE_MS = "800"
-QWEN_MAX_CONCURRENT = "20"
+# 60 人现场场景：QWEN_MAX_CONCURRENT=40 在排队延迟与 DashScope 429 风险之间取得平衡
+QWEN_MAX_CONCURRENT = "40"
 IRR_AUTO_CHECK_INTERVAL = "20"
 IRR_LOW_THRESHOLD = "0.3"
 ALLOW_HEADER_AUTH = "false"
-ALLOWED_ORIGINS = "https://mnotation.pages.dev,http://localhost:5173"
+ALLOWED_ORIGINS = "https://mnotation.pages.dev,https://mnotation.xyz,https://www.mnotation.xyz,http://localhost:5173"
 # AUTH_COOKIE_SECRET is set as a Wrangler secret (not stored here)
 
 [durable_objects]
@@ -51,11 +52,11 @@ bindings = [
 [env.staging.vars]
 IDLE_THRESHOLD_MS = "10000"
 MIN_ACTIVE_MS = "800"
-QWEN_MAX_CONCURRENT = "20"
+QWEN_MAX_CONCURRENT = "40"
 IRR_AUTO_CHECK_INTERVAL = "20"
 IRR_LOW_THRESHOLD = "0.3"
 ALLOW_HEADER_AUTH = "false"
-ALLOWED_ORIGINS = "https://mnotation.pages.dev,http://localhost:5173"
+ALLOWED_ORIGINS = "https://mnotation.pages.dev,https://mnotation.xyz,https://www.mnotation.xyz,http://localhost:5173"
 
 [[env.staging.d1_databases]]
 binding = "DB"

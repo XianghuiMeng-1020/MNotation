@@ -16,9 +16,10 @@ if (import.meta.env.VITE_SENTRY_DSN) {
   });
 }
 
-if ("serviceWorker" in navigator && import.meta.env.PROD) {
-  window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+// No service worker — Cloudflare Pages CDN handles caching; SW caused stale-deploy white-screens
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.getRegistrations().then((regs) => {
+    regs.forEach((r) => r.unregister());
   });
 }
 
