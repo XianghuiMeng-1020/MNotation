@@ -1979,7 +1979,15 @@ html[data-theme="dark"] body {
 .decision { border-left: 3px solid var(--color-success); padding-left: 12px; }
 .chip-ai { background: var(--color-primary-light); color: var(--color-primary-dark); }
 .chip-demo { background: var(--color-warn-bg); color: #92400e; border: 1px solid var(--color-warn); }
-.dialog { position: sticky; top: 8px; z-index: 20; border: 2px solid var(--color-primary); }
+/* A sticky box taller than the screen keeps its bottom (the confirm buttons) off screen, so the dialog is capped at the
+   screen height and only its item list scrolls. It does not slide in: a moving confirm button can be mis-tapped. */
+.dialog {
+  position: sticky; top: 8px; z-index: 20; border: 2px solid var(--color-primary);
+  max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); overflow-y: auto;
+  display: flex; flex-direction: column; animation: none;
+}
+.dialog > * { flex-shrink: 0; }
+.dialog > .bulk-list { flex-shrink: 1; min-height: 72px; }
 .check { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
 .inline { display: inline-flex; gap: 8px; align-items: center; }
 .grid-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 12px 0; }

@@ -68,6 +68,7 @@ export function Phase2AdminPage() {
       {err && <div className="error-box" role="alert" data-testid="adm2-error">{err} <button className="btn sm" onClick={() => void load()}>{t("p2.retry")}</button></div>}
       {saved && <div className="notice-box" role="status">{t("adm2.saved")}</div>}
 
+      {!state ? (!err && <div className="card skeleton" style={{ height: 200 }} data-testid="adm2-loading" />) : (<>
       <section className="card">
         <h3>{t("adm2.status")}</h3>
         <p data-testid="p2-status"><strong>{state?.open ? t("adm2.statusOpen") : t("adm2.statusClosed")}</strong>{state?.opened_at && <span className="muted"> · {t("adm2.openedAt", { when: new Date(state.opened_at).toLocaleString() })}</span>}</p>
@@ -118,6 +119,7 @@ export function Phase2AdminPage() {
         </div>
         {gen && <p role="status" data-testid="gen-result">{gen}</p>}
       </section>
+      </>)}
 
       {dash && (
         <section className="card" data-testid="dashboard">

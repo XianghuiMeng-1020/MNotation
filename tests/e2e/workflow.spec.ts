@@ -225,6 +225,9 @@ for (const m of MODES) {
     await expect(cards.nth(1).getByTestId("decision")).toHaveAttribute("data-interaction", "override");
     await page.getByTestId("accept-all").click();
     await expect(page.getByTestId("accept-all-dialog")).toBeVisible();
+    // the confirmation buttons are fully on screen without scrolling, also on a phone with a long list
+    await expect(page.getByTestId("accept-all-confirm")).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId("accept-all-cancel")).toBeInViewport({ ratio: 1 });
     await page.getByTestId("accept-all-confirm").click();
     await expect(page.getByTestId("p2-notice")).toBeVisible();
     await expect(page.getByTestId("decision")).toHaveCount(count);

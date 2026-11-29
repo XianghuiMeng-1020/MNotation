@@ -26,6 +26,8 @@ export function Phase2ReviewPage() {
   const [bulk, setBulk] = useState<{ confirm: boolean; busy: boolean; error?: UiError; items: Array<{ item_id: string; proposal_id: string; label: string; text: string }>; leftOut: number }>({ confirm: false, busy: false, items: [], leftOut: 0 });
   const [fetchAll, setFetchAll] = useState<{ running: boolean; done: number; total: number }>({ running: false, done: 0, total: 0 });
   const stopAll = useRef(false);
+  const bulkDialog = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (bulk.confirm) bulkDialog.current?.scrollIntoView({ block: "nearest" }); }, [bulk.confirm]);
   // one request id per pending action: a retry after a dropped connection re-uses it, so the server can never record it twice
   const crids = useRef<Record<string, string>>({});
   const timer = useViewTimer();
@@ -237,7 +239,7 @@ export function Phase2ReviewPage() {
               </div>
 
               {bulk.confirm && (
-                <div className="card dialog" role="dialog" aria-modal="true" aria-labelledby="aa-title" data-testid="accept-all-dialog">
+                <div ref={bulkDialog} className="card dialog" role="dialog" aria-modal="true" aria-labelledby="aa-title" data-testid="accept-all-dialog">
                   <h3 id="aa-title" style={{ marginTop: 0 }}>{t("p2.acceptAllTitle")}</h3>
                   <p>{t("p2.acceptAllBody", { n: bulk.items.length, cond: t(`p2.cond.${condition}`) })}</p>
                   {bulk.leftOut > 0 && <div className="notice-box" role="note" data-testid="accept-all-partial">{t("p2.acceptAllPartial", { n: bulk.leftOut })}</div>}
