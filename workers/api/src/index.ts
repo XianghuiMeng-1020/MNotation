@@ -6,7 +6,8 @@ import { json, nowIso, parseJsonSafe, uid } from "./utils";
 import { createProject, getActiveScheme, assertProjectMember } from "./db";
 import { chunkData } from "./chunker";
 import { parseImport, base64ToBytes, bytesToBase64, sanitizeFilename, MAX_UPLOAD_BYTES, type ImportIssue } from "./importer";
-import { runLlmWithFallback, pingLlm, suggestCodebookFromSamples } from "./llm";
+import { pingLlm, suggestCodebookFromSamples } from "./llm";
+import { registerPhase2Routes, isPhase2Open } from "./phase2";
 import { buildIrrSummary } from "./irr";
 import {
   createNotification,
@@ -20,7 +21,7 @@ import { StatsHub } from "./statsHub";
 import { QwenRateLimiter } from "./qwenRateLimiter";
 import { AlRunner } from "./alRunner";
 import { ChatHub } from "./chatHub";
-import { normalizeExportRow } from "./exportUtils";
+import { normalizeExportRow, csvCell } from "./exportUtils";
 import { backupAllD1TablesToR2 } from "./d1Backup";
 import { buildRefiQdaXml, runSurveyImport } from "./surveyImport";
 
@@ -243,6 +244,31 @@ app.use("/api/projects/:id/*", async (c, next) => {
   await next();
 });
 
+// Owner/admin-only operations (previously any project member, including coders and guests, could call these).
+const MANAGER_ONLY: Array<{ pattern: RegExp; methods: string[] }> = [
+  { pattern: /^\/api\/projects\/[^/]+$/, methods: ["PATCH"] },
+  { pattern: /^\/api\/projects\/[^/]+\/coding-scheme$/, methods: ["POST"] },
+  { pattern: /^\/api\/projects\/[^/]+\/prompts$/, methods: ["POST"] },
+  { pattern: /^\/api\/projects\/[^/]+\/few-shot$/, methods: ["POST"] },
+  { pattern: /^\/api\/projects\/[^/]+\/ai\/suggest-codebook$/, methods: ["POST"] },
+  { pattern: /^\/api\/projects\/[^/]+\/assignments\/generate$/, methods: ["POST"] },
+  { pattern: /^\/api\/projects\/[^/]+\/al\//, methods: ["POST"] },
+  { pattern: /^\/api\/projects\/[^/]+\/export$/, methods: ["GET"] },
+  { pattern: /^\/api\/projects\/[^/]+\/members$/, methods: ["GET"] },
+  { pattern: /^\/api\/projects\/[^/]+\/survey\/all$/, methods: ["GET"] },
+  { pattern: /^\/api\/projects\/[^/]+\/(?:assignments\/progress|stats\/per-member)$/, methods: ["GET"] }
+];
+app.use("/api/projects/:id/*", async (c, next) => {
+  const path = new URL(c.req.url).pathname;
+  if (MANAGER_ONLY.some((r) => r.pattern.test(path) && r.methods.includes(c.req.method))) {
+    const role = await getMemberRole(c.env, c.req.param("id")!, getUser(c).userId);
+    if (role !== "owner" && role !== "admin") {
+      return json(c, { error: "forbidden_role", message: "This action is limited to the project owner and admins." }, 403);
+    }
+  }
+  await next();
+});
+
 app.get("/api/auth/me", async (c) => json(c, { user: getUser(c) }));
 app.post("/api/auth/logout", async (c) => {
   const headers = new Headers();
@@ -250,6 +276,8 @@ app.post("/api/auth/logout", async (c) => {
   headers.set("Content-Type", "application/json");
   return new Response(JSON.stringify({ ok: true }), { status: 200, headers });
 });
+
+registerPhase2Routes(app, { getMemberRole, consumeCustomPromptQuota, appendAudit });
 
 /** Find the user row for an email (users.email is UNIQUE), creating a placeholder `email:<addr>` row if needed. */
 async function ensureUserForEmail(env: Env, rawEmail: string): Promise<string> {
@@ -265,6 +293,12 @@ async function ensureUserForEmail(env: Env, rawEmail: string): Promise<string> {
 app.post("/api/projects", async (c) => {
   const user = getUser(c);
   const body = await c.req.json<any>();
+  if (!body || typeof body !== "object") return json(c, { error: "invalid_json" }, 400);
+  if (!String(body.name ?? "").trim()) return json(c, { error: "missing_field", field: "name", message: "Project name is required." }, 400);
+  if (Array.isArray(body.coding_scheme) && body.coding_scheme.length > 0) {
+    const bad = await validateCodebookChange(c.env, "", body.coding_scheme);
+    if (bad) return json(c, bad, 400);
+  }
   const projectId = await createProject(c.env, body, user.userId);
   const emails: string[] = Array.isArray(body.invite_emails) ? body.invite_emails : [];
   for (const email of emails.slice(0, 9)) {
@@ -309,6 +343,8 @@ app.patch("/api/projects/:id", async (c) => {
   await c.env.DB.prepare("UPDATE projects SET name=COALESCE(?,name), description=COALESCE(?,description), settings_json=COALESCE(?,settings_json), updated_at=? WHERE project_id=?")
     .bind(body.name ?? null, body.description ?? null, body.settings_json ? JSON.stringify(body.settings_json) : null, nowIso(), projectId).run();
   if (Array.isArray(body.coding_scheme) && body.coding_scheme.length > 0) {
+    const bad = await validateCodebookChange(c.env, projectId, body.coding_scheme);
+    if (bad) return json(c, bad, bad.error === "codes_in_use" ? 409 : 400);
     const current = await getActiveScheme(c.env, projectId);
     await c.env.DB.batch([
       c.env.DB.prepare("UPDATE coding_schemes SET is_active=0 WHERE project_id=?").bind(projectId),
@@ -319,12 +355,34 @@ app.patch("/api/projects/:id", async (c) => {
   return json(c, { ok: true });
 });
 
+const PROJECT_SCOPED_TABLES = [
+  "h2_decisions", "bulk_accept_batches", "ai_proposals", "manual_labels", "llm_labels", "label_attempts", "assignments", "al_scores", "al_runs",
+  "conflicts", "messages", "notifications", "prompts", "irr_snapshots", "config", "page_views", "span_annotations", "audit_log",
+  "project_webhooks", "project_few_shot", "llm_run_counts", "survey_responses", "data_items", "datasets", "coding_schemes", "project_members"
+];
+
 app.delete("/api/projects/:id", async (c) => {
   const projectId = c.req.param("id");
   const user = getUser(c);
   const project = await c.env.DB.prepare("SELECT owner_id FROM projects WHERE project_id=?").bind(projectId).first<{ owner_id: string }>();
-  if (!project || project.owner_id !== user.userId) return json(c, { error: "forbidden" }, 403);
-  await c.env.DB.prepare("DELETE FROM projects WHERE project_id=?").bind(projectId).run();
+  if (!project || project.owner_id !== user.userId) return json(c, { error: "forbidden", message: "Only the project owner can delete a project." }, 403);
+  const body = await readJsonBody<any>(c);
+  if (c.req.query("confirm") !== projectId && body?.confirm !== projectId) {
+    return json(c, { error: "confirmation_required", message: "Deleting a project permanently erases its data, labels and AI proposals. Repeat the request with confirm=<project_id> to proceed." }, 400);
+  }
+  // Uploaded files in R2
+  if (c.env.UPLOADS) {
+    const ds = await c.env.DB.prepare("SELECT r2_key FROM datasets WHERE project_id=?").bind(projectId).all<{ r2_key: string }>();
+    for (const d of ds.results ?? []) await c.env.UPLOADS.delete(d.r2_key);
+  }
+  // The project row goes first: the provenance triggers only protect rows of existing projects.
+  const stmts = [c.env.DB.prepare("PRAGMA defer_foreign_keys = on"), c.env.DB.prepare("DELETE FROM projects WHERE project_id=?").bind(projectId)];
+  for (const t of PROJECT_SCOPED_TABLES) {
+    // interaction_events are keyed by attempt, not project
+    stmts.push(c.env.DB.prepare(`DELETE FROM ${t} WHERE project_id=?`).bind(projectId));
+  }
+  stmts.push(c.env.DB.prepare("DELETE FROM interaction_events WHERE attempt_id NOT IN (SELECT attempt_id FROM label_attempts)"));
+  await c.env.DB.batch(stmts);
   return json(c, { ok: true });
 });
 
@@ -497,7 +555,7 @@ app.post("/api/projects/:id/datasets/:datasetId/process", async (c) => {
     return importErrorResponse(c, 422, { issues: [...parsed.issues, { severity: "error", code: "NO_ITEMS", message: `The chosen chunking mode "${cfg.mode ?? "row_per_item"}" produced no text items from this file.`, hint: "Try mode row_per_item, or check that the text column is not empty." }], columns: parsed.columns });
   }
   const inUse = await c.env.DB.prepare(
-    "SELECT (SELECT COUNT(*) FROM manual_labels ml JOIN data_items di ON di.item_id=ml.item_id WHERE di.project_id=? AND di.dataset_id=?) + (SELECT COUNT(*) FROM llm_labels ll JOIN data_items di ON di.item_id=ll.item_id WHERE di.project_id=? AND di.dataset_id=?) AS n"
+    "SELECT (SELECT COUNT(*) FROM manual_labels ml JOIN data_items di ON di.item_id=ml.item_id WHERE di.project_id=? AND di.dataset_id=?) + (SELECT COUNT(*) FROM ai_proposals ap JOIN data_items di ON di.item_id=ap.item_id WHERE di.project_id=? AND di.dataset_id=?) AS n"
   ).bind(projectId, datasetId, projectId, datasetId).first<any>();
   if (Number(inUse?.n ?? 0) > 0) {
     return json(c, { error: "dataset_in_use", message: "This dataset already has coding records. Re-processing would orphan them, so it is blocked. Upload the data as a new dataset instead." }, 409);
@@ -554,16 +612,40 @@ app.get("/api/projects/:id/coding-scheme", async (c) => {
   return json(c, scheme);
 });
 
+/** Validate a codebook and refuse to remove/rename codes that existing coding records already use. */
+async function validateCodebookChange(env: Env, projectId: string, labels: unknown): Promise<{ error: string; message: string; codes?: string[] } | null> {
+  if (!Array.isArray(labels) || labels.length < 2) return { error: "invalid_codebook", message: "A codebook needs at least two codes." };
+  if (labels.length > 50) return { error: "invalid_codebook", message: "A codebook can have at most 50 codes." };
+  const seen = new Set<string>();
+  for (const l of labels as any[]) {
+    const code = typeof l?.code === "string" ? l.code : "";
+    if (!code.trim() || code.length > 64) return { error: "invalid_codebook", message: "Every code needs a non-empty name of at most 64 characters." };
+    if (seen.has(code)) return { error: "invalid_codebook", message: `Code "${code}" appears more than once.` };
+    seen.add(code);
+  }
+  const used = await env.DB.prepare(
+    `SELECT DISTINCT label AS code FROM manual_labels WHERE project_id=?
+     UNION SELECT DISTINCT final_label FROM h2_decisions WHERE project_id=?
+     UNION SELECT DISTINCT proposed_label FROM ai_proposals WHERE project_id=? AND status='valid'`
+  ).bind(projectId, projectId, projectId).all<{ code: string }>();
+  const removed = (used.results ?? []).map((r) => r.code).filter((c) => c && !seen.has(c));
+  if (removed.length) return { error: "codes_in_use", codes: removed, message: `These codes are already used by coding records and cannot be removed or renamed: ${removed.join(", ")}. Add new codes instead, or start a new project.` };
+  return null;
+}
+
 app.post("/api/projects/:id/coding-scheme", async (c) => {
   const projectId = c.req.param("id");
-  const body = await c.req.json<any>();
+  const body = await readJsonBody<any>(c);
+  if (!body) return json(c, { error: "invalid_json" }, 400);
+  const bad = await validateCodebookChange(c.env, projectId, body.labels);
+  if (bad) return json(c, bad, bad.error === "codes_in_use" ? 409 : 400);
   const current = await getActiveScheme(c.env, projectId);
   await c.env.DB.batch([
     c.env.DB.prepare("UPDATE coding_schemes SET is_active=0 WHERE project_id=?").bind(projectId),
     c.env.DB.prepare("INSERT INTO coding_schemes(scheme_id,project_id,version,labels_json,created_by,change_note,is_active,created_at) VALUES(?,?,?,?,?,?,?,?)")
-      .bind(uid("scheme_"), projectId, (current.version ?? 0) + 1, JSON.stringify(body.labels ?? []), getUser(c).userId, body.change_note ?? "", 1, nowIso())
+      .bind(uid("scheme_"), projectId, (current.version ?? 0) + 1, JSON.stringify(body.labels), getUser(c).userId, String(body.change_note ?? "").slice(0, 500), 1, nowIso())
   ]);
-  return json(c, { ok: true });
+  return json(c, { ok: true, version: (current.version ?? 0) + 1 });
 });
 
 app.get("/api/projects/:id/coding-scheme/history", async (c) => {
@@ -713,7 +795,11 @@ app.post("/api/projects/:id/labeling/submit", async (c) => {
 
 app.post("/api/projects/:id/labeling/undo", async (c) => {
   const user = getUser(c);
-  const body = await c.req.json<any>();
+  const body = await readJsonBody<any>(c);
+  if (!body?.item_id) return json(c, { error: "missing_field", field: "item_id" }, 400);
+  // H1 must stay independent of AI: once Phase 2 has ever been opened, H1 can no longer be withdrawn.
+  const openedAt = await c.env.DB.prepare("SELECT value FROM config WHERE project_id=? AND key='phase2_opened_at'").bind(c.req.param("id")).first<any>();
+  if (openedAt) return json(c, { error: "h1_locked", message: "Phase 2 has been opened for this project, so Phase 1 labels can no longer be undone (this keeps H1 independent of the AI proposal)." }, 409);
   await c.env.DB.batch([
     c.env.DB.prepare("DELETE FROM manual_labels WHERE project_id=? AND user_id=? AND item_id=? AND phase=?").bind(c.req.param("id"), user.userId, body.item_id, body.phase ?? "normal"),
     c.env.DB.prepare("UPDATE assignments SET status='todo' WHERE project_id=? AND user_id=? AND item_id=? AND phase=? AND task='manual'").bind(c.req.param("id"), user.userId, body.item_id, body.phase ?? "normal")
@@ -724,139 +810,42 @@ app.post("/api/projects/:id/labeling/undo", async (c) => {
 app.get("/api/projects/:id/labeling/item/:itemId", async (c) => {
   const user = getUser(c);
   const itemId = c.req.param("itemId");
-  const [item, my, llm] = await Promise.all([
-    c.env.DB.prepare("SELECT * FROM data_items WHERE project_id=? AND item_id=?").bind(c.req.param("id"), itemId).first<any>(),
-    c.env.DB.prepare("SELECT label FROM manual_labels WHERE project_id=? AND user_id=? AND item_id=? ORDER BY updated_at DESC LIMIT 1").bind(c.req.param("id"), user.userId, itemId).first<any>(),
-    c.env.DB.prepare("SELECT accepted_label,predicted_label FROM llm_labels WHERE project_id=? AND item_id=? ORDER BY created_at DESC LIMIT 1").bind(c.req.param("id"), itemId).first<any>()
+  const projectId = c.req.param("id");
+  const [item, my] = await Promise.all([
+    c.env.DB.prepare("SELECT * FROM data_items WHERE project_id=? AND item_id=?").bind(projectId, itemId).first<any>(),
+    c.env.DB.prepare("SELECT label FROM manual_labels WHERE project_id=? AND user_id=? AND item_id=? ORDER BY updated_at DESC LIMIT 1").bind(projectId, user.userId, itemId).first<any>()
   ]);
-  return json(c, { item, my_label: my?.label ?? null, llm_label: llm?.accepted_label ?? llm?.predicted_label ?? null });
+  // AI output is only returned after (a) Phase 2 is open and (b) the caller has submitted their own H1 for this unit.
+  let llm: string | null = null;
+  if (my && (await isPhase2Open(c.env, projectId))) {
+    const p = await c.env.DB.prepare("SELECT proposed_label FROM ai_proposals WHERE project_id=? AND item_id=? AND status='valid' ORDER BY created_at DESC, rowid DESC LIMIT 1").bind(projectId, itemId).first<any>();
+    llm = p?.proposed_label ?? null;
+  }
+  return json(c, { item, my_label: my?.label ?? null, llm_label: llm });
 });
 
 app.get("/api/projects/:id/labeling/item/:itemId/comparison", async (c) => {
   const user = getUser(c);
-  const data = await c.env.DB.prepare(
-    `SELECT ml.label AS manual_label, ll.accepted_label, ll.predicted_label, ll.confidence, ll.reasoning, ll.raw_json
-     FROM manual_labels ml
-     LEFT JOIN llm_labels ll
-       ON ll.project_id=ml.project_id
-      AND ll.item_id=ml.item_id
-      AND ll.rowid = (
-        SELECT rowid FROM llm_labels
-        WHERE project_id=ml.project_id AND item_id=ml.item_id
-        ORDER BY created_at DESC LIMIT 1
-      )
-     WHERE ml.project_id=? AND ml.item_id=? AND ml.user_id=?
-     ORDER BY ml.updated_at DESC
-     LIMIT 1`
-  ).bind(c.req.param("id"), c.req.param("itemId"), user.userId).first<any>();
-  return json(c, { comparison: data ?? null });
-});
-
-app.post("/api/projects/:id/llm/run", async (c) => {
   const projectId = c.req.param("id");
-  const body = await c.req.json<any>();
-  const mode = (body.mode ?? "prompt1") as "prompt1" | "prompt2" | "custom";
-  if (mode === "custom") {
-    const count = await consumeCustomPromptQuota(c.env, projectId, body.item_id);
-    if (count === null) {
-      return json(c, { error: "custom_limit_exceeded", max: CUSTOM_PROMPT_MAX }, 429);
-    }
-  }
-  const item = await c.env.DB.prepare("SELECT content_text FROM data_items WHERE project_id=? AND item_id=?").bind(projectId, body.item_id).first<any>();
-  if (!item) return json(c, { error: "item_not_found" }, 404);
-  const scheme = await getActiveScheme(c.env, projectId);
-  const prompts = await c.env.DB.prepare("SELECT prompt_key,prompt_text FROM prompts WHERE project_id=?").bind(projectId).all<any>();
-  const pMap = Object.fromEntries((prompts.results ?? []).map((p: any) => [p.prompt_key, p.prompt_text]));
-  const prompt = mode === "custom" ? (body.custom_prompt_text ?? "") : (pMap[mode] ?? "");
-  const fewRows = await c.env.DB.prepare(
-    "SELECT fs.item_id, fs.example_label, fs.note, di.content_text FROM project_few_shot fs LEFT JOIN data_items di ON di.item_id=fs.item_id WHERE fs.project_id=? ORDER BY fs.sort_order LIMIT 8"
-  ).bind(projectId).all<any>();
-  const fewShotBlock = (fewRows.results ?? [])
-    .map((r: any) => `Label ${r.example_label}: ${String(r.content_text ?? "").slice(0, 400)}${r.note ? ` (${r.note})` : ""}`)
-    .join("\n");
-  const out = await runLlmWithFallback(c.env, {
-    text: item.content_text,
-    labels: (scheme.labels ?? []).map((x: any) => x.code),
-    prompt,
-    mode,
-    fewShotBlock: fewShotBlock || undefined
-  });
-  const rawPayload = JSON.stringify({ raw: out.raw, confidence: out.confidence, reasoning: out.reasoning });
-  await c.env.DB.prepare(
-    "INSERT INTO llm_labels(project_id,item_id,phase,mode,predicted_label,accepted_label,accepted_by,raw_json,model,created_at,confidence,reasoning) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project_id,item_id,phase,mode) DO UPDATE SET predicted_label=excluded.predicted_label, raw_json=excluded.raw_json, model=excluded.model, created_at=excluded.created_at, confidence=excluded.confidence, reasoning=excluded.reasoning"
-  ).bind(projectId, body.item_id, body.phase ?? "normal", mode, out.label, null, null, rawPayload, out.model, nowIso(), out.confidence, out.reasoning).run();
-  return json(c, {
-    predicted_label: out.label,
-    provider: out.provider,
-    model: out.model,
-    raw_text: out.raw,
-    confidence: out.confidence,
-    reasoning: out.reasoning
-  });
+  const data = await c.env.DB.prepare("SELECT label AS manual_label FROM manual_labels WHERE project_id=? AND item_id=? AND user_id=? ORDER BY updated_at DESC LIMIT 1")
+    .bind(projectId, c.req.param("itemId"), user.userId).first<any>();
+  if (!data) return json(c, { comparison: null });
+  if (!(await isPhase2Open(c.env, projectId))) return json(c, { comparison: { manual_label: data.manual_label, predicted_label: null, accepted_label: null } });
+  const p = await c.env.DB.prepare("SELECT proposed_label, self_reported_confidence, explanation FROM ai_proposals WHERE project_id=? AND item_id=? AND status='valid' ORDER BY created_at DESC, rowid DESC LIMIT 1").bind(projectId, c.req.param("itemId")).first<any>();
+  const d = await c.env.DB.prepare("SELECT final_label FROM h2_decisions WHERE project_id=? AND user_id=? AND item_id=?").bind(projectId, user.userId, c.req.param("itemId")).first<any>();
+  return json(c, { comparison: { manual_label: data.manual_label, predicted_label: p?.proposed_label ?? null, accepted_label: d?.final_label ?? null, confidence: null, reasoning: null } });
 });
 
-app.post("/api/projects/:id/llm/run-batch", async (c) => {
-  const body = await c.req.json<any>();
-  const projectId = c.req.param("id");
-  const items = Array.isArray(body.item_ids) ? body.item_ids : [];
-  const mode = (body.mode ?? "prompt1") as "prompt1" | "prompt2" | "custom";
-  const scheme = await getActiveScheme(c.env, projectId);
-  const prompts = await c.env.DB.prepare("SELECT prompt_key,prompt_text FROM prompts WHERE project_id=?").bind(projectId).all<any>();
-  const pMap = Object.fromEntries((prompts.results ?? []).map((p: any) => [p.prompt_key, p.prompt_text]));
-  const prompt = mode === "custom" ? (body.custom_prompt_text ?? "") : (pMap[mode] ?? "");
-  const fewRows = await c.env.DB.prepare(
-    "SELECT fs.item_id, fs.example_label, fs.note, di.content_text FROM project_few_shot fs LEFT JOIN data_items di ON di.item_id=fs.item_id WHERE fs.project_id=? ORDER BY fs.sort_order LIMIT 8"
-  ).bind(projectId).all<any>();
-  const fewShotBlock = (fewRows.results ?? [])
-    .map((r: any) => `Label ${r.example_label}: ${String(r.content_text ?? "").slice(0, 400)}${r.note ? ` (${r.note})` : ""}`)
-    .join("\n");
-  const batchSize = 5;
-  const results: Array<any> = [];
-  for (let i = 0; i < items.length; i += batchSize) {
-    const chunk = items.slice(i, i + batchSize);
-    const settled = await Promise.allSettled(chunk.map(async (itemId: string) => {
-      if (mode === "custom") {
-        const count = await consumeCustomPromptQuota(c.env, projectId, itemId);
-        if (count === null) return { item_id: itemId, error: "custom_limit_exceeded" };
-      }
-      const item = await c.env.DB.prepare("SELECT content_text FROM data_items WHERE project_id=? AND item_id=?").bind(projectId, itemId).first<any>();
-      if (!item) return { item_id: itemId, error: "item_not_found" };
-      const out = await runLlmWithFallback(c.env, {
-        text: item.content_text,
-        labels: (scheme.labels ?? []).map((x: any) => x.code),
-        prompt,
-        mode,
-        fewShotBlock: fewShotBlock || undefined
-      });
-      const rawPayload = JSON.stringify({ raw: out.raw, confidence: out.confidence, reasoning: out.reasoning });
-      await c.env.DB.prepare(
-        "INSERT INTO llm_labels(project_id,item_id,phase,mode,predicted_label,accepted_label,accepted_by,raw_json,model,created_at,confidence,reasoning) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project_id,item_id,phase,mode) DO UPDATE SET predicted_label=excluded.predicted_label, raw_json=excluded.raw_json, model=excluded.model, created_at=excluded.created_at, confidence=excluded.confidence, reasoning=excluded.reasoning"
-      ).bind(projectId, itemId, body.phase ?? "normal", mode, out.label, null, null, rawPayload, out.model, nowIso(), out.confidence, out.reasoning).run();
-      return { item_id: itemId, predicted_label: out.label, provider: out.provider, model: out.model, confidence: out.confidence };
-    }));
-    for (const one of settled) {
-      if (one.status === "fulfilled") {
-        results.push(one.value);
-      } else {
-        results.push({ error: one.reason instanceof Error ? one.reason.message : String(one.reason) });
-      }
-    }
-  }
-  const failed = results.filter((r) => !!r.error).length;
-  return json(c, { results, summary: { total: items.length, success: items.length - failed, failed } });
-});
-
-app.post("/api/projects/:id/llm/accept", async (c) => {
-  const body = await readJsonBody<any>(c);
-  if (!body) return json(c, { error: "invalid_json" }, 400);
-  const missing = requireFields(body, ["item_id", "accepted_label"]);
-  if (missing) return json(c, { error: "missing_field", field: missing }, 400);
-  const user = getUser(c);
-  const run = await c.env.DB.prepare("UPDATE llm_labels SET accepted_label=?, accepted_by=? WHERE project_id=? AND item_id=? AND phase=? AND mode=?")
-    .bind(body.accepted_label, user.userId, c.req.param("id"), body.item_id, body.phase ?? "normal", body.mode ?? "prompt1").run();
-  if ((run.meta?.changes ?? 0) === 0) return json(c, { error: "llm_label_not_found" }, 404);
-  return json(c, { ok: true });
-});
+// Superseded by /api/projects/:id/phase2/* (E1). The old endpoints overwrote proposals per item, stored a single
+// shared "accepted" slot (so participants overwrote each other), and exposed AI output before H1.
+const LEGACY_LLM_GONE = (c: any) => json(c, {
+  error: "endpoint_replaced",
+  message: "This endpoint was replaced by the provenance-preserving Phase 2 API: POST /api/projects/:id/phase2/proposal, /phase2/decide and /phase2/accept-all. See docs/API.md.",
+  replaced_by: "/api/projects/:id/phase2/"
+}, 410);
+app.post("/api/projects/:id/llm/run", LEGACY_LLM_GONE);
+app.post("/api/projects/:id/llm/run-batch", LEGACY_LLM_GONE);
+app.post("/api/projects/:id/llm/accept", LEGACY_LLM_GONE);
 
 app.get("/api/projects/:id/llm/custom/count", async (c) => {
   const itemId = c.req.query("item_id");
@@ -961,6 +950,14 @@ app.post("/api/projects/:id/webhooks", async (c) => {
   if (!member || (member.role !== "owner" && member.role !== "admin")) return json(c, { error: "forbidden" }, 403);
   const body = await readJsonBody<{ url?: string; events?: string[]; secret?: string }>(c);
   if (!body?.url) return json(c, { error: "url required" }, 400);
+  try {
+    const u = new URL(body.url);
+    const host = u.hostname.toLowerCase();
+    const privateHost = host === "localhost" || /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host) || host.endsWith(".local") || host === "[::1]";
+    if (u.protocol !== "https:" || privateHost) return json(c, { error: "invalid_webhook_url", message: "Webhook URLs must use https:// and a public host." }, 400);
+  } catch {
+    return json(c, { error: "invalid_webhook_url", message: "That is not a valid URL." }, 400);
+  }
   const id = uid("wh_");
   await c.env.DB.prepare(
     "INSERT INTO project_webhooks(webhook_id,project_id,url,secret,events_json,enabled,created_at) VALUES(?,?,?,?,?,?,?)"
@@ -1376,8 +1373,8 @@ app.get("/api/projects/:id/viz/stats", async (c) => {
       "SELECT label, COUNT(*) AS cnt FROM manual_labels WHERE project_id=? AND user_id=? GROUP BY label"
     ).bind(projectId, user.userId).all<any>(),
     c.env.DB.prepare(
-      "SELECT COALESCE(accepted_label, predicted_label) AS label, COUNT(*) AS cnt FROM llm_labels WHERE project_id=? GROUP BY label"
-    ).bind(projectId).all<any>(),
+      "SELECT proposed_label AS label, COUNT(*) AS cnt FROM h2_decisions WHERE project_id=? AND user_id=? GROUP BY proposed_label"
+    ).bind(projectId, user.userId).all<any>(),
     c.env.DB.prepare(
       "SELECT AVG(active_ms) AS avg_ms FROM label_attempts WHERE project_id=? AND user_id=? AND task='manual' AND is_valid=1"
     ).bind(projectId, user.userId).first<any>(),
@@ -1385,7 +1382,7 @@ app.get("/api/projects/:id/viz/stats", async (c) => {
       "SELECT AVG(active_ms) AS avg_ms FROM label_attempts WHERE project_id=? AND user_id=? AND task='llm' AND is_valid=1"
     ).bind(projectId, user.userId).first<any>(),
     c.env.DB.prepare(
-      "SELECT ml.item_id, ml.label AS manual_label, COALESCE(ll.accepted_label, ll.predicted_label) AS llm_label, di.content_text AS text FROM manual_labels ml LEFT JOIN llm_labels ll ON ll.project_id=ml.project_id AND ll.item_id=ml.item_id LEFT JOIN data_items di ON di.project_id=ml.project_id AND di.item_id=ml.item_id WHERE ml.project_id=? AND ml.user_id=? ORDER BY di.ordering LIMIT 200"
+      "SELECT ml.item_id, ml.label AS manual_label, d.proposed_label AS llm_label, di.content_text AS text FROM manual_labels ml JOIN h2_decisions d ON d.project_id=ml.project_id AND d.user_id=ml.user_id AND d.item_id=ml.item_id LEFT JOIN data_items di ON di.project_id=ml.project_id AND di.item_id=ml.item_id WHERE ml.project_id=? AND ml.user_id=? ORDER BY di.ordering LIMIT 200"
     ).bind(projectId, user.userId).all<any>()
   ]);
 
@@ -1417,21 +1414,15 @@ app.get("/api/projects/:id/viz/stats", async (c) => {
 
 app.get("/api/projects/:id/viz/llm-confidence", async (c) => {
   const projectId = c.req.param("id");
+  const role = await getMemberRole(c.env, projectId, getUser(c).userId);
+  if (role !== "owner" && role !== "admin") return json(c, { error: "forbidden_role" }, 403);
+  // Model SELF-REPORTED confidence (not calibrated), only where the model supplied one.
   const rows = await c.env.DB.prepare(
-    `SELECT ll.item_id,
-            COALESCE(ll.accepted_label, ll.predicted_label) AS effective_label,
-            ll.predicted_label,
-            ll.confidence,
-            di.content_text AS text
-     FROM llm_labels ll
-     LEFT JOIN data_items di ON di.project_id = ll.project_id AND di.item_id = ll.item_id
-     WHERE ll.project_id = ? AND ll.confidence IS NOT NULL
-     ORDER BY ll.confidence ASC
-     LIMIT 800`
-  )
-    .bind(projectId)
-    .all<{ item_id: string; effective_label: string; predicted_label: string; confidence: number; text: string }>();
-  return json(c, { points: rows.results ?? [] });
+    `SELECT p.item_id, p.proposed_label AS effective_label, p.proposed_label AS predicted_label, p.self_reported_confidence AS confidence, di.content_text AS text
+     FROM ai_proposals p LEFT JOIN data_items di ON di.project_id=p.project_id AND di.item_id=p.item_id
+     WHERE p.project_id=? AND p.status='valid' AND p.self_reported_confidence IS NOT NULL ORDER BY p.self_reported_confidence ASC LIMIT 800`
+  ).bind(projectId).all<any>();
+  return json(c, { points: rows.results ?? [], note: "Model self-reported confidence; not a calibrated probability." });
 });
 
 // ── Export ──────────────────────────────────────────────────────────────────
@@ -1477,45 +1468,26 @@ app.get("/api/projects/:id/export", async (c) => {
     irr: irrRows.map(({ rowid, ...r }) => r),
     messages: messagesRows.map(({ rowid, ...r }) => r),
     attempts: attemptsRows.map(({ rowid, ...r }) => r),
+    ai_proposals: ((await c.env.DB.prepare("SELECT * FROM ai_proposals WHERE project_id=? ORDER BY created_at, rowid").bind(projectId).all()).results ?? []),
+    h2_decisions: ((await c.env.DB.prepare("SELECT * FROM h2_decisions WHERE project_id=? ORDER BY created_at, rowid").bind(projectId).all()).results ?? []),
     paging: { cursor, limit, next_cursor: paging.nextCursor, has_more: paging.hasMore }
   };
   if (format === "json") return json(c, payload);
-  if (format === "csv" || format === "xlsx") {
-    // Build a flat label-centric CSV (manual + LLM labels joined with item text)
-    const itemMap = new Map<string, string>(
-      dataItemsRows.map(({ item_id, content_text }: any) => [item_id, content_text ?? ""])
-    );
-    const csvEscape = (v: unknown) => {
-      const s = String(v ?? "");
-      return s.includes(",") || s.includes('"') || s.includes("\n")
-        ? `"${s.replaceAll('"', '""')}"`
-        : s;
-    };
+  if (format === "xlsx") {
+    return json(c, { error: "unsupported_export_format", message: "Excel (.xlsx) export is not implemented. Use format=csv (UTF-8, opens in Excel) or the provenance export." }, 400);
+  }
+  if (format === "csv") {
+    // Flat label-centric CSV (H1 manual labels only; AI and H2 live in /export/provenance). Formula-safe.
+    const itemMap = new Map<string, string>(dataItemsRows.map(({ item_id, content_text }: any) => [item_id, content_text ?? ""]));
     const headers = ["label_kind", "item_id", "user_id", "phase", "label", "llm_mode", "created_at", "item_text"];
     const rows: string[] = [headers.join(",")];
     for (const r of manualLabelsRows as any[]) {
-      rows.push([
-        "manual",
-        r.item_id, r.user_id, r.phase, r.label, "",
-        r.created_at, itemMap.get(r.item_id) ?? ""
-      ].map(csvEscape).join(","));
+      rows.push(["manual", r.item_id, r.user_id, r.phase, r.label, "", r.created_at, itemMap.get(r.item_id) ?? ""].map(csvCell).join(","));
     }
-    for (const r of llmLabelsRows as any[]) {
-      rows.push([
-        "llm",
-        r.item_id, r.accepted_by ?? "", r.phase, r.accepted_label ?? r.predicted_label, r.mode,
-        r.created_at, itemMap.get(r.item_id) ?? ""
-      ].map(csvEscape).join(","));
-    }
-    const csvText = rows.join("\n");
-    const ext = format === "xlsx" ? "xlsx" : "csv";
-    const mimeType = format === "xlsx"
-      ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-      : "text/csv; charset=utf-8";
-    return new Response(csvText, {
+    return new Response("\ufeff" + rows.join("\r\n") + "\r\n", {
       headers: {
-        "content-type": mimeType,
-        "content-disposition": `attachment; filename="${projectId}-labels.${ext}"`
+        "content-type": "text/csv; charset=utf-8",
+        "content-disposition": `attachment; filename="${projectId}-labels.csv"`
       }
     });
   }

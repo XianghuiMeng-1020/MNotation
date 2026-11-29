@@ -11,26 +11,33 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { startLlmStub } from "./llm-stub.mjs";
 
 const port = process.env.IT_PORT ?? "8799";
 const dir = mkdtempSync(join(tmpdir(), "mnotation-it-"));
 const extra = process.argv.slice(2);
+const run = (cmd, args, opts = {}) => new Promise((res) => spawn(cmd, args, { stdio: "inherit", ...opts }).on("exit", (status) => res({ status })));
 const sh = (cmd, args, opts = {}) => spawnSync(cmd, args, { stdio: "inherit", ...opts });
 
 console.log(`[it] state dir ${dir}`);
 let r = sh("npx", ["wrangler", "d1", "migrations", "apply", "mnotation_db", "--local", "--persist-to", dir]);
 if (r.status !== 0) process.exit(r.status ?? 1);
 
+const stubPort = Number(process.env.IT_STUB_PORT ?? 8798);
+const stub = await startLlmStub(stubPort);
+
 const dev = spawn("npx", [
   "wrangler", "dev", "--local", "--port", port, "--persist-to", dir,
   "--var", "AUTH_COOKIE_SECRET:integration-test-secret",
   "--var", `ALLOWED_ORIGINS:http://localhost:5173`,
+  "--var", `CUSTOM_LLM_BASE_URL:http://localhost:${stubPort}/v1`,
+  "--var", "CUSTOM_LLM_API_KEY:stub-key-not-secret",
   ...(process.env.IT_VARS ? process.env.IT_VARS.split(" ").flatMap((v) => ["--var", v]) : [])
 ], { stdio: ["ignore", "pipe", "pipe"], detached: true });
 let log = "";
 dev.stdout.on("data", (d) => (log += d));
 dev.stderr.on("data", (d) => (log += d));
-const stop = () => { try { process.kill(-dev.pid, "SIGTERM"); } catch { /* already gone */ } rmSync(dir, { recursive: true, force: true }); };
+const stop = () => { stub.server.close(); try { process.kill(-dev.pid, "SIGTERM"); } catch { /* already gone */ } rmSync(dir, { recursive: true, force: true }); };
 process.on("SIGINT", () => { stop(); process.exit(130); });
 
 let ready = false;
@@ -41,7 +48,16 @@ for (let i = 0; i < 120 && !ready; i++) {
 if (!ready) { console.error("[it] worker did not start:\n" + log.slice(-3000)); stop(); process.exit(1); }
 console.log("[it] worker ready");
 
-r = sh("npx", ["vitest", "run", "--config", "vitest.integration.config.mts", ...extra], { env: { ...process.env, API_BASE: `http://localhost:${port}` } });
-if (process.env.IT_SHOW_LOG) console.log(log);
+// async spawn: the in-process LLM stub must keep serving while vitest runs
+r = await run("npx", ["vitest", "run", "--config", "vitest.integration.config.mts", ...extra], { env: { ...process.env, API_BASE: `http://localhost:${port}`, IT_STATE_DIR: dir, STUB_BASE: `http://localhost:${stubPort}` } });
+if (process.env.IT_SHOW_LOG || r.status !== 0) console.log(log.slice(-6000));
+// Post-run database checks (trigger protection, orphan rows) need exclusive access to the SQLite files,
+// so they run after the Worker is stopped, against the state the integration run left behind.
+let post = { status: 0 };
+if (r.status === 0 && extra.length === 0) {
+  try { process.kill(-dev.pid, "SIGTERM"); } catch { /* gone */ }
+  await new Promise((res) => setTimeout(res, 1500));
+  post = sh("npx", ["vitest", "run", "--config", "vitest.postrun.config.mts"], { env: { ...process.env, IT_STATE_DIR: dir } });
+}
 stop();
-process.exit(r.status ?? 1);
+process.exit(r.status || post.status || 0);
