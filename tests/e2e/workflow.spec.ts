@@ -166,10 +166,14 @@ test("sentence mode: ED-AL run, publish and re-annotation in the browser", async
   await page.getByTestId("set-provider").selectOption("mock");
   await page.getByTestId("toggle-open").click();
   await page.goto(`/projects/${id}/review`);
+  await expect(page.getByTestId("unit-card").first()).toBeVisible();
   await page.getByTestId("get-all").click();
+  const unitCount = await page.getByTestId("unit-card").count();
+  await expect(page.getByTestId("proposal")).toHaveCount(unitCount, { timeout: 60_000 });
   await page.getByTestId("accept-all").click();
   await page.getByTestId("accept-all-confirm").click();
   await expect(page.getByTestId("p2-notice")).toBeVisible();
+  await expect(page.getByTestId("decision")).toHaveCount(unitCount);
 
   await page.goto(`/projects/${id}/review/admin`);
   await page.getByTestId("edal-candidate_k").fill("10");

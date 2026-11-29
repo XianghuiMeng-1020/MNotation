@@ -19,7 +19,12 @@ const dev = spawn("npx", [
   "--var", "AUTH_COOKIE_SECRET:e2e-test-secret",
   "--var", "ALLOWED_ORIGINS:http://127.0.0.1:4173,http://localhost:4173,http://localhost:5173"
 ], { stdio: "inherit", detached: true });
-const stop = () => { try { process.kill(-dev.pid, "SIGTERM"); } catch { /* gone */ } rmSync(dir, { recursive: true, force: true }); };
+// wrangler runs in its own process group; it must be stopped explicitly or it keeps the port (and the test runner) alive.
+const stop = () => {
+  try { process.kill(-dev.pid, "SIGTERM"); } catch { /* gone */ }
+  try { spawnSync("sleep", ["1"]); process.kill(-dev.pid, "SIGKILL"); } catch { /* gone */ }
+  rmSync(dir, { recursive: true, force: true });
+};
 process.on("SIGINT", () => { stop(); process.exit(0); });
 process.on("SIGTERM", () => { stop(); process.exit(0); });
 dev.on("exit", () => { rmSync(dir, { recursive: true, force: true }); process.exit(0); });
