@@ -32,8 +32,8 @@ export default defineConfig({
   webServer: external
     ? undefined
     : [
-        { command: "node scripts/e2e-api.mjs", url: "http://127.0.0.1:8787/api/health", reuseExistingServer: false, timeout: 180_000 },
-        { command: "npm run build --prefix apps/web && cd apps/web && npx vite preview --host 127.0.0.1 --port 4173 --strictPort", url: "http://127.0.0.1:4173", reuseExistingServer: false, timeout: 180_000 }
+        { command: "node scripts/e2e-api.mjs", url: "http://127.0.0.1:8787/api/health", reuseExistingServer: false, timeout: 180_000, stdout: "ignore" as const, stderr: "ignore" as const, gracefulShutdown: { signal: "SIGKILL" as const, timeout: 3_000 } },
+        { command: "npm run build --prefix apps/web && cd apps/web && npx vite preview --host 127.0.0.1 --port 4173 --strictPort", url: "http://127.0.0.1:4173", reuseExistingServer: false, timeout: 180_000, stdout: "ignore" as const, stderr: "ignore" as const, gracefulShutdown: { signal: "SIGKILL" as const, timeout: 3_000 } }
       ],
   use: { baseURL: process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:4173", trace: "retain-on-failure", screenshot: "only-on-failure" },
   projects
