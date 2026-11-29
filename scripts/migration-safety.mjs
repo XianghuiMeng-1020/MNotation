@@ -31,6 +31,7 @@ const integrity = () => { try { return execFileSync("sqlite3", [sqliteFile(), "P
 const git = (args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 1 << 26 });
 
 // 1. previous-release schema, exactly as shipped in the tag
+try { git(["rev-parse", "--verify", `${REL_TAG}^{commit}`]); } catch { console.error(`The release tag ${REL_TAG} is not available locally. Clone with tags (git fetch --tags; in CI use actions/checkout with fetch-depth: 0).`); process.exit(2); }
 const files = git(["ls-tree", "--name-only", REL_TAG, "db/migrations/"]).trim().split("\n").filter((f) => f.endsWith(".sql")).sort();
 evidence.release_migrations = files;
 const relDir = join(dir, "_release_sql"); mkdirSync(relDir);
