@@ -16,6 +16,9 @@ async function slot<T>(fn: () => Promise<T>): Promise<T> {
   try { return await fn(); } finally { inFlight--; waiters.shift()?.(); }
 }
 
+/** Counted so that a run which needed retries says so (printed by the integration setup). */
+export const devRuntime = { restartRetries: 0 };
+
 export class Client {
   cookie = "";
   constructor(public email: string) {}
@@ -27,10 +30,19 @@ export class Client {
     return this;
   }
   async call(method: string, path: string, body?: unknown): Promise<{ status: number; json: any; text: string; headers: Headers }> {
-    const { r, text } = await slot(async () => {
-      const r = await fetch(`${API}${path}`, { method, headers: { "content-type": "application/json", cookie: this.cookie }, body: body === undefined ? undefined : JSON.stringify(body) });
-      return { r, text: await r.text() };
-    });
+    let attempt = 0;
+    let res: { r: Response; text: string };
+    for (;;) {
+      res = await slot(async () => {
+        const r = await fetch(`${API}${path}`, { method, headers: { "content-type": "application/json", cookie: this.cookie }, body: body === undefined ? undefined : JSON.stringify(body) });
+        return { r, text: await r.text() };
+      });
+      // `wrangler dev` (workerd) occasionally recycles the worker on a loaded CI runner and answers 503 "Your worker restarted
+      // mid-request". That is a dev-runtime artefact, not an application response; the request is re-sent (bounded, counted, reported).
+      if (res.r.status === 503 && /worker restarted mid-request/i.test(res.text) && attempt < 4) { attempt++; devRuntime.restartRetries++; await new Promise((x) => setTimeout(x, 150 * attempt)); continue; }
+      break;
+    }
+    const { r, text } = res;
     let json: any = null;
     try { json = JSON.parse(text); } catch { /* not json */ }
     return { status: r.status, json, text, headers: r.headers };

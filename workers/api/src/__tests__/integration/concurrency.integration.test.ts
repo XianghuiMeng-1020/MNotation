@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { Client, newProject, importFile, uniq } from "./client";
+import { describe, expect, it, afterAll } from "vitest";
+import { devRuntime, Client, newProject, importFile, uniq } from "./client";
 
 /**
  * Workload: ~100 simultaneous sessions with the deterministic mock provider (no real model is called).
@@ -56,3 +56,5 @@ describe("concurrent workload", () => {
     }
   }, 600_000);
 });
+
+afterAll(() => { console.log(`[dev-runtime] worker-restart retries in concurrency: ${devRuntime.restartRetries}`); });

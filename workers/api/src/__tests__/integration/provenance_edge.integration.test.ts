@@ -1,5 +1,5 @@
-import { describe, expect, it, beforeAll } from "vitest";
-import { Client, newProject, importFile, uniq, CODES } from "./client";
+import { describe, expect, it, beforeAll, afterAll } from "vitest";
+import { devRuntime, Client, newProject, importFile, uniq, CODES } from "./client";
 
 const STUB = process.env.STUB_BASE ?? "http://localhost:8798";
 const CODE_NAMES = CODES.map((c) => c.code);
@@ -309,3 +309,5 @@ describe("3.4 authorized deletion is a controlled lifecycle", () => {
     expect((await owner.get(s.P("/export/provenance"))).status).toBeGreaterThanOrEqual(403);
   });
 });
+
+afterAll(() => { console.log(`[dev-runtime] worker-restart retries in provenance_edge: ${devRuntime.restartRetries}`); });
