@@ -2,6 +2,7 @@
 
 ## [1.1.0] — unreleased (branch `e1-engineering-gate`)
 ### Fixed
+* Re-annotation (ED-AL) settings on the Phase 2 controls page: an edited value could silently revert to its default when the next field was edited before the page had re-drawn (seen once in CI: the run was sent with the default `top_h` and refused). Each edit now updates the latest values; the same applies to the export options.
 * `docs/API.md` named a route that does not exist (`DELETE /webhooks`; the route is `DELETE /webhooks/:webhookId`) and omitted 26 existing routes (project settings, members, prompts, few-shot examples, audit log, survey import, label export, statistics, live-update streams). Every Worker route is now listed with its method and access rule.
 * A project created without codes showed placeholder codes (`CODE_A`…) on the coding page that the server rejected, while a "labeled" banner appeared anyway; the Phase-1 page also showed an empty "Label Comparison / LLM" panel. The wizard now requires two codes, the coding page explains how to add them, the banner only follows a saved label, and the panel is gone from Phase 1.
 * With the operating system in dark mode the interface switched to a dark palette in which many texts (inputs, options, notices, links) were unreadable. The light palette is now the default; the dark palette (theme toggle) was completed for those elements. Several pages contained untranslated Chinese text; the codebook editor's buttons had wrong accessible names.

@@ -304,11 +304,10 @@ test("sentence mode: ED-AL run, publish and re-annotation in the browser", async
   await expect(page.getByTestId("decision")).toHaveCount(unitCount);
 
   await page.goto(`/projects/${id}/review/admin`);
-  await page.getByTestId("edal-candidate_k").fill("10");
-  await page.getByTestId("edal-top_h").fill("5");
-  await page.getByTestId("edal-sample_n").fill("2");
-  await page.getByTestId("edal-active_m").fill("3");
-  await page.getByTestId("edal-seed").fill("42");
+  // Filled while the page is still loading its data: no edit may be lost (01 D44).
+  const edal = { candidate_k: "10", top_h: "5", sample_n: "2", active_m: "3", seed: "42" };
+  for (const [k, v] of Object.entries(edal)) await page.getByTestId(`edal-${k}`).fill(v);
+  for (const [k, v] of Object.entries(edal)) await expect(page.getByTestId(`edal-${k}`)).toHaveValue(v);
   await page.getByTestId("edal-run").click();
   await expect(page.getByTestId("edal-msg")).toBeVisible({ timeout: 60_000 });
   expect(await page.getByTestId("edal-msg").innerText()).not.toMatch(/failed|失败/i);

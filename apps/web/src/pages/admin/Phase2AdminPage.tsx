@@ -178,8 +178,8 @@ export function Phase2AdminPage() {
           <summary>{t("adm2.export.columnsShow")}</summary>
           <div style={{ maxHeight: 420, overflowY: "auto" }}><DataDictionary md={dataDictionary} /></div>
         </details>
-        <label className="check"><input type="checkbox" checked={exp.includeText} onChange={(e) => setExp({ ...exp, includeText: e.target.checked })} /> {t("adm2.export.includeText")}</label>
-        <label className="check"><input type="checkbox" checked={exp.identify} onChange={(e) => setExp({ ...exp, identify: e.target.checked })} data-testid="export-identify" /> {t("adm2.export.identify")}</label>
+        <label className="check"><input type="checkbox" checked={exp.includeText} onChange={(e) => { const v = e.target.checked; setExp((x) => ({ ...x, includeText: v })); }} /> {t("adm2.export.includeText")}</label>
+        <label className="check"><input type="checkbox" checked={exp.identify} onChange={(e) => { const v = e.target.checked; setExp((x) => ({ ...x, identify: v })); }} data-testid="export-identify" /> {t("adm2.export.identify")}</label>
         {(["units", "proposals", "reannotations", "legacy"] as const).map((tb) => (
           <div key={tb} className="export-row">
             <span>{t(`adm2.export.${tb}`)}</span>
@@ -235,7 +235,7 @@ function EdAlPanel({ projectId }: { projectId: string }) {
   };
   const field = (k: keyof EdAlParamsBody) => (
     <label key={k} className="field">{t(`adm2.edal.param.${k}`)}
-      <input inputMode="decimal" value={p[k]} onChange={(e) => setP({ ...p, [k]: e.target.value })} data-testid={`edal-${k}`} />
+      <input inputMode="decimal" value={p[k]} onChange={(e) => { const v = e.target.value; setP((prev) => ({ ...prev, [k]: v })); }} data-testid={`edal-${k}`} />
     </label>
   );
   const selected = scores.filter((s) => s.selected).sort((a, b) => a.selection_rank - b.selection_rank);
