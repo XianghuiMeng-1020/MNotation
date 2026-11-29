@@ -38,6 +38,13 @@ jobs:
         run: npm run test:migration
       - name: Integration tests against a local Worker (mock LLM stub)
         run: npm run test:integration
+      - name: Full-context demonstration (essay + dialogue, fixtures, Python reconstruction)
+        run: npm run demo:full-context
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: full-context-demo-output
+          path: full-context-demo-output/
       - name: Secret scan (tracked files)
         run: |
           if git grep -nEI '(sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA |EC )?PRIVATE KEY-----|xox[baprs]-[A-Za-z0-9-]{10,})' -- . ':!package-lock.json' ':!*.test.ts' ':!scripts/llm-stub.mjs'; then

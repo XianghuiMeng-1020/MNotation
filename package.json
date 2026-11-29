@@ -24,6 +24,7 @@
     "test:browser:all": "E2E_ALL=1 playwright test",
     "test:migration": "node scripts/migration-safety.mjs",
     "test:provenance-py": "python3 scripts/reconstruct_provenance.py --selftest",
+    "demo:full-context": "node scripts/full-context-demo.mjs --out-dir full-context-demo-output",
     "check:contract": "node scripts/check-api-contract.mjs",
     "typecheck": "npx tsc -p workers/api/tsconfig.json --noEmit && cd apps/web && npx tsc -b",
     "test:unit": "npm run test:api && npm run test:web",

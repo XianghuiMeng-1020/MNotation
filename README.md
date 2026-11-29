@@ -58,6 +58,8 @@ The mock provider is a deterministic placeholder (pages are badged **DEMO**); it
 | `npm run test:integration` | real local Worker + D1: Phase 2 invariants, exact attribution, bulk atomicity, ED-AL, deletion lifecycle, DB triggers |
 | `npm run test:migration` | applies the new migrations to the real v1.0 schema + fixture data and proves existing rows are unchanged |
 | `npm run test:provenance-py` | independent Python recomputation of transitions and Cohen's κ |
+| `npm run demo:full-context` | whole workflow on an essay (coded in full context) and a dialogue with synthetic fixtures, checked by the Python script; see [demo/full-context](demo/full-context/README.md) |
+| `npm run demo:full-context` | whole workflow on an essay (coded in full context) and a dialogue with synthetic fixtures, checked by the Python script; see [demo/full-context](demo/full-context/README.md) |
 | `npm run test:browser` | Playwright, real browser, all input modes end to end (`test:browser:all` = chromium, firefox, webkit, mobile viewports) |
 
 See [docs/TESTING.md](docs/TESTING.md) for what each suite does and does not prove.
