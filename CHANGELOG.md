@@ -22,6 +22,7 @@
 * Survey import no longer falls back to a deployment-wide `QUALTRICS_API_TOKEN` (any signed-in user could create a project and read every survey of that account, and the SurveyMonkey path would have sent the Qualtrics token to SurveyMonkey); the token is supplied with each import and not stored.
 * A new account's first requests, sent in parallel by the web app, could fail with HTTP 500 (`UNIQUE constraint failed: api_rate_buckets.bucket_key`): the per-account rate limiter read and then inserted its counter in two statements. It is now one atomic upsert.
 * Buttons and coding-label buttons no longer move on hover (a lifted button could slide out from under a cursor resting near its edge and jitter).
+* Coding page: when loading the next unit or the codebook failed, the page showed the error above an "All Done!" card and offered no way to retry. It now shows only the error with a Retry button. Data requests (GET) give up after 30 s with "The server did not answer in time", so a stalled connection can no longer leave a page loading forever; writes are never timed out.
 ### Added
 * Exports carry `source_id` (the uploaded file's own record id), and the coding page names the unit by it, so results can be joined back to the source file.
 * Header shows who is signed in, with a Sign out button. The project wizard requires at least two codes and can load the example codebook or a JSON codebook; its former "Labeling mode" step (settings that had no effect) now explains the Phase 1 → Phase 2 → export workflow. Opening Phase 2 asks for confirmation.

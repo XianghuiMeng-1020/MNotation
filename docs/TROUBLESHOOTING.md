@@ -13,6 +13,7 @@
 | Suggestion fails with rate-limit / timeout / auth error | The provider answered with 429 / was slow / rejected the key | Retry the unit later; nothing was recorded. An unusable model answer is stored as `invalid_output` and never offered as a label. |
 | "The list was reloaded because it changed on the server" | Another tab or a retry already changed state | Check the reloaded list; decisions already recorded are final. |
 | "No connection. Nothing was saved. You can retry safely" | The request did not reach the server | Press *Retry*; the same request id is reused, so it is recorded at most once. |
+| Coding page: "Network error: the server could not be reached." or "The server did not answer in time." with a *Retry* button | The connection dropped, or a page request got no answer for 30 s | Press *Retry*. Nothing is lost: labels already given are saved, and this message never means you are finished. |
 | `npm ci` hangs | Lifecycle (post-install) scripts of optional native packages | Use `npm ci --ignore-scripts && npm rebuild esbuild workerd` (what CI does). |
 | Browser tests: Firefox "sandbox_extension_issue_file_to_process" | Local macOS sandbox restriction | Run Firefox in CI, or `npx playwright install firefox` on an unrestricted machine. |
 | V1 workshop pages say "not part of this build" | They need the separate hosted V1 backend | Set `VITE_ENABLE_V1_WORKSHOP=true` only for a deployment proxied to that backend. |

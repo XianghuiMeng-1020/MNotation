@@ -156,7 +156,14 @@ export function LabelingPage() {
         </div>
       </div>
 
-      {error && <div className="error-box">{error}</div>}
+      {error && (
+        <div className="error-box" data-testid="labeling-error">
+          {error}
+          {!item && !loading && (
+            <button className="btn sm" style={{ marginLeft: 12 }} onClick={() => void load()} data-testid="labeling-retry">{t("common.retry")}</button>
+          )}
+        </div>
+      )}
 
       {/* Undo banner */}
       {lastItem && (
@@ -183,7 +190,7 @@ export function LabelingPage() {
         </>
       ) : loading ? (
         <div className="card skeleton" style={{ height: 200 }} />
-      ) : (
+      ) : error ? null : (
         <div className="card" style={{ textAlign: "center", color: "var(--color-text-muted)" }}>
           {t("labeling.allDone")}
         </div>

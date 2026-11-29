@@ -71,14 +71,21 @@ export function describeApiError(e: unknown, fallback = "Request failed"): strin
   if (e instanceof ApiError && e.status === 401) return "You are not signed in (the session cookie was not accepted or has expired). Sign in again; if this repeats, check that your browser allows cookies for this site.";
   if (e instanceof ApiError) return String(e.body?.message ?? e.body?.error ?? e.message ?? fallback).slice(0, 400);
   if (e instanceof TypeError) return "Network error: the server could not be reached.";
+  if ((e as { name?: string } | null)?.name === "TimeoutError") return "The server did not answer in time. Check your connection and try again.";
   return e instanceof Error ? e.message.slice(0, 400) : fallback;
 }
 
+/** Writes are never timed out: abandoning one in the browser does not undo it on the server. */
+export const GET_TIMEOUT_MS = 30_000;
+
 async function req(path: string, init?: RequestInit) {
+  const isGet = (init?.method ?? "GET").toUpperCase() === "GET";
+  const signal = init?.signal ?? (isGet && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(GET_TIMEOUT_MS) : undefined);
   const res = await fetch(`${API_BASE}${path}`, {
     credentials: "include",
     headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
     ...init,
+    signal,
   });
   if (!res.ok) {
     const text = await res.text();

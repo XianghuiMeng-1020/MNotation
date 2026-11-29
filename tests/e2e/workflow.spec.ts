@@ -128,6 +128,22 @@ async function createProject(page: Page, m: (typeof MODES)[number], tag: string)
   return page.url().split("/").pop()!;
 }
 
+test("coding page: a codebook request that fails shows an error with a retry, never an empty or 'all done' page", async ({ page }) => {
+  const bad = guards(page);
+  await login(page, "retry");
+  const id = await createProject(page, MODES[0], "retry");
+  let failed = 0;
+  await page.route(`**/api/projects/${id}/coding-scheme`, (route) => (failed++ === 0 ? route.abort("connectionreset") : route.continue()));
+  await page.goto(`/projects/${id}/label`);
+  await expect(page.getByTestId("labeling-error")).toBeVisible();
+  await expect(page.getByText(/🎉/)).toHaveCount(0);
+  await page.getByTestId("labeling-retry").click();
+  await expect(page.getByTestId("label-POSITIVE")).toBeVisible();
+  await expect(page.getByTestId("labeling-error")).toHaveCount(0);
+  expect(failed).toBe(2);
+  expect(bad).toEqual([]);
+});
+
 async function labelEverything(page: Page, id: string) {
   await page.goto(`/projects/${id}/label`);
   let n = 0;
