@@ -156,6 +156,9 @@ describe("notifications, presence and survey", () => {
     expect((await a.post(P("/notifications/read"), {})).status).toBe(200);
     expect(((await a.get(P("/notifications"))).json.notifications as any[]).every((n) => n.is_read === 1)).toBe(true);
   });
+  it("the live message and notification streams are closed to non-members", async () => {
+    for (const path of ["/messages/stream", "/notifications/stream"]) expect((await outsider.get(P(path))).status).toBe(403);
+  });
   it("presence lists members seen in the last two minutes", async () => {
     expect((await b.post(P("/presence"), { item_id: items[0] })).status).toBe(200);
     const online = (await a.get(P("/presence"))).json.online as any[];
@@ -298,6 +301,19 @@ describe("source ids from the uploaded file", () => {
       await owner.post(`/api/projects/${id}/assignments/generate`);
       expect((await owner.get(`/api/projects/${id}/labeling/next`)).json.item.source_id ?? null).toBeNull();
     }
+  });
+});
+
+describe("survey import", () => {
+  it("is manager-only and never uses a deployment-wide token (the server has one set)", async () => {
+    expect((await a.post(P("/integrations/survey-import"), { provider: "qualtrics", survey_id: "SV_x", api_token: "t" })).status).toBe(403);
+    for (const provider of ["qualtrics", "surveymonkey"]) {
+      const r = await owner.post(P("/integrations/survey-import"), { provider, survey_id: "SV_x" });
+      expect(r.status).toBe(400);
+      expect(r.json.error).toBe("missing_api_token");
+    }
+    expect((await owner.post(P("/integrations/survey-import"), { provider: "qualtrics", api_token: "t" })).json.error).toBe("missing_survey_id");
+    expect((await owner.post(P("/integrations/survey-import"), { provider: "other", api_token: "t" })).json.error).toBe("unknown_provider");
   });
 });
 

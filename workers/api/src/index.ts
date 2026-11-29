@@ -1143,7 +1143,7 @@ app.post("/api/projects/:id/integrations/survey-import", async (c) => {
     text_field?: string;
   }>(c);
   if (!body) return json(c, { error: "invalid_json" }, 400);
-  const out = await runSurveyImport(c.env, projectId, user.userId, { ...body, api_token: body.api_token ?? c.env.QUALTRICS_API_TOKEN });
+  const out = await runSurveyImport(c.env, projectId, user.userId, body);
   if (!out.ok) return json(c, out, 400);
   await appendAudit(c.env, projectId, user.userId, "survey_import", "project", projectId, { imported: out.imported, provider: body.provider });
   return json(c, { ok: true, imported: out.imported, provider: body.provider ?? "qualtrics" });

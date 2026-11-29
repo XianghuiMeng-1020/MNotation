@@ -33,7 +33,6 @@ export interface Env {
   /** Frontend Sentry DSN (optional, for server-side proxy if needed) */
   SENTRY_DSN?: string;
   /** Global fallback Qualtrics token (prefer not to use; pass per-request api_token when possible). */
-  QUALTRICS_API_TOKEN?: string;
   /** "true" forces the deterministic demonstration provider for every project (useful for reviewers/CI). */
   LLM_FORCE_MOCK?: string;
 }

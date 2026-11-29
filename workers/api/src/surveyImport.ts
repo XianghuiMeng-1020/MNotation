@@ -4,7 +4,8 @@ import { nowIso, uid } from "./utils";
 
 export type SurveyImportBody = {
   provider?: "qualtrics" | "surveymonkey";
-  /** Qualtrics API token (prefer env QUALTRICS_API_TOKEN in production). */
+  /** The survey account's API token, supplied with each import and never stored. A deployment-wide token
+   *  would let any signed-in user (anyone can create a project) read every survey of that account. */
   api_token?: string;
   /** e.g. ca1, yul1, co1 — full host is {datacenter}.qualtrics.com */
   datacenter?: string;
@@ -70,10 +71,10 @@ export async function runSurveyImport(
   body: SurveyImportBody
 ): Promise<{ ok: boolean; imported?: number; error?: string; detail?: string }> {
   const provider = body.provider ?? "qualtrics";
-  const token = body.api_token?.trim() || env.QUALTRICS_API_TOKEN?.trim();
+  const token = body.api_token?.trim();
 
   if (provider === "qualtrics") {
-    if (!token) return { ok: false, error: "missing_api_token", detail: "Provide api_token or set QUALTRICS_API_TOKEN secret." };
+    if (!token) return { ok: false, error: "missing_api_token", detail: "Enter the API token of the survey account; it is used for this import only and is not stored." };
     const dc = (body.datacenter ?? "ca1").trim();
     const surveyId = body.survey_id?.trim();
     if (!surveyId) return { ok: false, error: "missing_survey_id" };

@@ -285,7 +285,7 @@ export function ProjectSettingsPage() {
           <div>
             <h3 style={{ margin: "0 0 8px" }}>Survey import (Qualtrics / SurveyMonkey)</h3>
             <p style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 8 }}>
-              Qualtrics: enter the data centre, survey ID and API token; open-ended answers are imported as data items. The token can instead be set as the Worker variable QUALTRICS_API_TOKEN.
+              Qualtrics: enter the data centre, survey ID and API token; open-ended answers are imported as data items. The token is used for this import only and is not stored.
             </p>
             <div style={{ display: "flex", flexDirection: "column", gap: 8, maxWidth: 480 }}>
               <select className="input" value={siProvider} onChange={(e) => setSiProvider(e.target.value as "qualtrics" | "surveymonkey")}>
