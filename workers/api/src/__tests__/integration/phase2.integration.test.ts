@@ -345,7 +345,7 @@ describe("G05: provider failures never create bogus proposals (live mode via stu
     const all = (await owner.get(P("/export/provenance?table=proposals&format=json"))).json.records as any[];
     expect(all.find((p) => p.item_id === s.items[1]).status).toBe("invalid_output"); // kept for audit
     expect(all.filter((p) => p.status === "valid").every((p) => CODE_NAMES.includes(p.proposed_label))).toBe(true);
-    const rawCalls = await (await fetch(`${STUB}/__calls`)).json();
+    const rawCalls = (await (await fetch(`${STUB}/__calls`)).json()) as any[];
     expect(rawCalls.some((c: any) => c.auth === "Bearer stub-key-not-secret")).toBe(true);
     // in live mode with no provider: explicit error
   });
@@ -356,7 +356,7 @@ describe("G05: provider failures never create bogus proposals (live mode via stu
     await owner.post(P("/phase2/open"), { open: true });
     const r = await a.post(P("/phase2/proposal"), { item_id: s.items[0], prompt_condition: "prompt2" });
     expect(r.json.proposal.provider).toBe("mock-deterministic");
-    const calls = await (await fetch(`${STUB}/__calls`)).json();
+    const calls = (await (await fetch(`${STUB}/__calls`)).json()) as any[];
     expect(JSON.stringify(calls)).not.toContain("x one"); // demo mode never contacted the external provider
   });
 });
