@@ -3,6 +3,7 @@
 //   [[BAD]]  -> answers with a label that is not in the codebook
 //   [[429]]  -> HTTP 429          [[401]] -> HTTP 401         [[500]] -> HTTP 500
 //   [[JUNK]] -> non-JSON body     [[FENCE]] -> valid JSON wrapped in a markdown code fence
+//   an Authorization header containing "sk-invalid" -> HTTP 401 (dry run of scripts/live-provider-smoke.mjs)
 //   otherwise -> {"label": <first allowed label>, "confidence": 0.9, "reasoning": "stub"}
 import http from "node:http";
 
@@ -16,10 +17,11 @@ export function startLlmStub(port) {
       try { j = JSON.parse(body); } catch { /* ignore */ }
       const user = j.messages?.find((m) => m.role === "user")?.content ?? "";
       const system = j.messages?.find((m) => m.role === "system")?.content ?? "";
-      calls.push({ url: req.url, auth: req.headers.authorization ?? null, model: j.model, user });
+      calls.push({ url: req.url, auth: req.headers.authorization ?? null, model: j.model, user, system });
       const allowed = (system.match(/Allowed labels: ([^\n]+)/)?.[1] ?? "").split(",").map((x) => x.trim());
       const reply = (status, payload, raw) => { res.writeHead(status, { "content-type": "application/json" }); res.end(raw ?? JSON.stringify(payload)); };
       if (req.url === "/__calls") return reply(200, calls);
+      if ((req.headers.authorization ?? "").includes("sk-invalid")) return reply(401, { error: "invalid api key" });
       if (user.includes("[[429]]")) return reply(429, { error: "rate limited secret-detail" });
       if (user.includes("[[401]]")) return reply(401, { error: "bad key sk-SECRET" });
       if (user.includes("[[500]]")) return reply(500, { error: "boom stack trace" });

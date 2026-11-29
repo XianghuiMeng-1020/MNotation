@@ -9,6 +9,8 @@ Independent re-computation of the MNotation provenance statistics. Standard libr
       Recomputes the transition category of every row of a provenance export (table=units, format=jsonl) from
       h1_label / ai_label / h2_label and compares it with the exported category; also prints the category counts,
       interaction counts and Cohen's kappa (H1 vs A, H2 vs A). Exit 1 on any mismatch.
+      For essay/document projects it also checks that doc_id + unit_index_in_doc place every unit at exactly one position
+      and, with --documents-out FILE, writes the essays rebuilt in order (unit text only if exported with include_text=1).
 
   python3 scripts/reconstruct_provenance.py --db state.sqlite --project <project_id>
       Rebuilds the same table directly from the raw tables (manual_labels, ai_proposals, h2_decisions) and checks that the
@@ -84,6 +86,17 @@ KAPPA_FIXTURES = [
     ("constant raters that disagree (a vs b) -> pe=0, po=0", [("a", "b")] * 3, 0.0),
 ]
 
+def _u(item, doc, idx):
+    return {"item_id": item, "doc_id": doc, "unit_index_in_doc": idx}
+DOCUMENT_FIXTURES = [
+    # name, rows, expected number of problems, expected rebuilt order (None = not checked)
+    ("two essays, rows out of order, two participants", [_u("b2", "B", 2), _u("a1", "A", 1), _u("b1", "B", 1), _u("a2", "A", "2"), _u("a1", "A", 1)], 0, {"A": ["a1", "a2"], "B": ["b1", "b2"]}),
+    ("non-document rows are ignored", [{"item_id": "s1", "doc_id": "", "unit_index_in_doc": ""}], 0, {}),
+    ("two units at the same position", [_u("a1", "A", 1), _u("a9", "A", 1)], 1, None),
+    ("one unit at two positions", [_u("a1", "A", 1), _u("a1", "A", 2)], 1, None),
+    ("doc_id without position", [_u("a1", "A", "")], 1, None),
+]
+
 def selftest():
     fails = []
     for h1, a, h2, exp in TRANSITION_FIXTURES:
@@ -95,7 +108,12 @@ def selftest():
         ok = (got is None and exp is None) or (got is not None and exp is not None and abs(got - exp) < 1e-9)
         if not ok:
             fails.append(f"kappa [{name}]: expected {exp}, got {got}")
-    print(json.dumps({"transition_fixtures": len(TRANSITION_FIXTURES), "kappa_fixtures": len(KAPPA_FIXTURES), "failures": fails}, indent=2))
+    for name, rows, n_bad, rebuilt in DOCUMENT_FIXTURES:
+        got_bad = len(check_documents(rows))
+        got_docs = {d: [u["item_id"] for u in us] for d, us in documents(rows).items()}
+        if got_bad != n_bad or (rebuilt is not None and got_docs != rebuilt):
+            fails.append(f"documents [{name}]: expected {n_bad} problems / {rebuilt}, got {got_bad} / {got_docs}")
+    print(json.dumps({"transition_fixtures": len(TRANSITION_FIXTURES), "kappa_fixtures": len(KAPPA_FIXTURES), "document_fixtures": len(DOCUMENT_FIXTURES), "failures": fails}, indent=2))
     return 1 if fails else 0
 
 def from_export(path):
@@ -110,7 +128,35 @@ def from_export(path):
         exp = categorize(r["h1_label"], r["ai_label"], r["h2_label"])
         if r.get("transition_category") != exp:
             bad.append(f"{r.get('item_id')}: exported {r.get('transition_category')!r}, recomputed {exp!r}")
+    bad += check_documents(rows)
     return rows, bad
+
+def check_documents(rows):
+    """Essay/document exports: every unit must map to exactly one (doc_id, position) and no position may hold two units."""
+    bad, pos_of, unit_at = [], {}, {}
+    for r in rows:
+        doc = r.get("doc_id")
+        if not present(doc):
+            continue
+        try:
+            idx = int(r.get("unit_index_in_doc"))
+        except (TypeError, ValueError):
+            bad.append(f"{r.get('item_id')}: doc_id {doc!r} without a valid unit_index_in_doc")
+            continue
+        key = (doc, idx)
+        if pos_of.setdefault(r.get("item_id"), key) != key:
+            bad.append(f"{r.get('item_id')}: placed at {pos_of[r.get('item_id')]} and at {key}")
+        if unit_at.setdefault(key, r.get("item_id")) != r.get("item_id"):
+            bad.append(f"{doc} position {idx}: units {unit_at[key]} and {r.get('item_id')}")
+    return bad
+
+def documents(rows):
+    """doc_id -> ordered unit ids (and text when the export included it), rebuilt only from doc_id + unit_index_in_doc."""
+    docs = {}
+    for r in rows:
+        if present(r.get("doc_id")) and str(r.get("unit_index_in_doc", "")).strip().isdigit():
+            docs.setdefault(r["doc_id"], {})[int(r["unit_index_in_doc"])] = (r.get("item_id"), r.get("unit_text") or "")
+    return {d: [{"unit_index": i, "item_id": u[0], "text": u[1]} for i, u in sorted(m.items())] for d, m in sorted(docs.items())}
 
 def from_db(path, project):
     con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
@@ -137,6 +183,7 @@ def main():
     ap.add_argument("--db")
     ap.add_argument("--project")
     ap.add_argument("--summary-out")
+    ap.add_argument("--documents-out", help="with --export: write the essays rebuilt from doc_id + unit_index_in_doc as JSON")
     a = ap.parse_args()
     if a.selftest:
         return selftest()
@@ -147,6 +194,11 @@ def main():
     else:
         ap.error("give --selftest, --export FILE, or --db FILE --project ID")
     out = {"summary": summarize(rows), "mismatches": bad}
+    docs = documents(rows)
+    if docs:
+        out["documents"] = {d: len(u) for d, u in docs.items()}
+    if a.documents_out:
+        json.dump(docs, open(a.documents_out, "w", encoding="utf-8"), indent=2, ensure_ascii=False)
     if a.summary_out:
         json.dump(out, open(a.summary_out, "w"), indent=2)
     print(json.dumps(out, indent=2))

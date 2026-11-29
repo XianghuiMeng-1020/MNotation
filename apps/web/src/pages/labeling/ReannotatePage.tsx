@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { api, ApiError, describeApiError, type ReannotationUnit } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { toUiError } from "../../lib/phase2Errors";
+import { DocumentContext } from "../../components/DocumentContext";
 import { useViewTimer } from "../../hooks/useViewTimer";
 
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
@@ -74,6 +75,7 @@ export function ReannotatePage() {
                 return (
                   <li key={u.item_id} className="card unit-card" ref={timer.register(u.item_id)} data-testid="re-card">
                     <div className="unit-text" dir="auto">{u.text}</div>
+                    {u.doc_id && <DocumentContext projectId={projectId} itemId={u.item_id} collapsible />}
                     <div className="unit-meta"><span className="chip">{t(`re.kind.${u.kind}`)}</span></div>
                     {u.my_label ? <div className="decision" data-testid="re-saved">{t("re.saved", { label: u.my_label })}</div>
                       : !u.available ? <div className="muted">{t("re.blocked")}</div>

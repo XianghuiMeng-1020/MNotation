@@ -324,6 +324,35 @@ function tableToRows(table: string[][], lines: number[] | null, issues: ImportIs
   return { columns, rows, rowLines };
 }
 
+/** Chunk modes that keep each unit inside its parent document (essay coding with full-document context). */
+export const DOCUMENT_MODES = ["essay_sentences", "essay_paragraphs"] as const;
+export const isDocumentMode = (mode: unknown) => (DOCUMENT_MODES as readonly string[]).includes(String(mode));
+export const MAX_DOC_CHARS = 200_000;
+const DOC_SEPARATOR = /^\s*-{3,}\s*$/;
+
+/**
+ * Plain-text document files: documents are separated by a line containing only "---"; an optional first line
+ * "# Title" names the document; paragraphs are separated by blank lines and are preserved.
+ */
+export function splitDocuments(text: string): Array<{ title: string; text: string; line: number }> {
+  const out: Array<{ title: string; text: string; line: number }> = [];
+  let buf: string[] = [];
+  let start = 1;
+  const flush = () => {
+    const lines = [...buf];
+    while (lines.length && !lines[0].trim()) { lines.shift(); start++; }
+    let title = "";
+    if (lines.length && /^#\s+/.test(lines[0])) title = lines.shift()!.replace(/^#\s+/, "").trim();
+    const body = lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    if (body) out.push({ title, text: body, line: start });
+  };
+  text.split(/\r?\n/).forEach((ln, i) => {
+    if (DOC_SEPARATOR.test(ln)) { flush(); buf = []; start = i + 2; } else buf.push(ln);
+  });
+  flush();
+  return out;
+}
+
 export function parseImport(formatRaw: string, bytes: Uint8Array, opts: ImportOptions = {}): ImportResult {
   const format = String(formatRaw ?? "").toLowerCase().replace(/^\./, "");
   const issues: ImportIssue[] = [];
@@ -333,6 +362,7 @@ export function parseImport(formatRaw: string, bytes: Uint8Array, opts: ImportOp
     stats: { records: rows.length, skippedEmpty, bytes: bytes.length, hadBom }
   });
   const fail = (i: ImportIssue) => { issues.push(i); return result([], [], null, 0, false); };
+  const essay = isDocumentMode(opts.mode);
 
   if (!(SUPPORTED_FORMATS as readonly string[]).includes(format)) {
     return fail({ severity: "error", code: "UNSUPPORTED_FORMAT", message: `Files of type ".${format || "?"}" are not supported.`, hint: `Supported types: ${SUPPORTED_FORMATS.map((f) => "." + f).join(", ")}.` });
@@ -406,6 +436,13 @@ export function parseImport(formatRaw: string, bytes: Uint8Array, opts: ImportOp
     });
     columns = Array.from(new Set(rows.flatMap((r) => Object.keys(r))));
     table = rows;
+  } else if ((format === "txt" || format === "md") && essay) {
+    const dec = decodeUtf8(bytes);
+    hadBom = dec.hadBom;
+    if (dec.invalid) issues.push({ severity: "warning", code: "INVALID_UTF8", message: "The file contains bytes that are not valid UTF-8; some characters were replaced.", hint: "Re-save the file as UTF-8." });
+    columns = ["doc_id", "title", "text"];
+    const docs = splitDocuments(dec.text);
+    docs.forEach((d, i) => { table.push({ doc_id: `doc_${i + 1}`, title: d.title, text: d.text }); rowLines.push(d.line); });
   } else if (format === "txt" || format === "md") {
     const dec = decodeUtf8(bytes);
     hadBom = dec.hadBom;
@@ -422,9 +459,15 @@ export function parseImport(formatRaw: string, bytes: Uint8Array, opts: ImportOp
   } else if (format === "docx" || format === "pdf") {
     const paras = format === "docx" ? parseDocx(bytes, issues) : parsePdf(bytes, issues);
     if (!paras) return result([], [], null, 0, false);
-    columns = ["text"];
-    table = paras.map((p) => ({ text: p }));
-    rowLines = paras.map((_, i) => i + 1);
+    if (essay) {
+      columns = ["doc_id", "title", "text"];
+      table = [{ doc_id: "doc_1", title: "", text: paras.join("\n\n") }];
+      rowLines = [1];
+    } else {
+      columns = ["text"];
+      table = paras.map((p) => ({ text: p }));
+      rowLines = paras.map((_, i) => i + 1);
+    }
   }
 
   if (issues.some((i) => i.severity === "error") && table.length === 0) return result(columns, [], null, 0, hadBom);
@@ -461,8 +504,9 @@ export function parseImport(formatRaw: string, bytes: Uint8Array, opts: ImportOp
       if (skipped <= 5) issues.push({ severity: "warning", code: "EMPTY_TEXT", field: textColumn, line: ln, record: i + 1, message: `Record ${i + 1} (line ${ln}) has no text in "${textColumn}" and was skipped.` });
       return;
     }
-    if (txt.length > MAX_ITEM_CHARS) {
-      issues.push({ severity: "error", code: "TEXT_TOO_LONG", field: textColumn, line: ln, record: i + 1, message: `Record ${i + 1} (line ${ln}) has ${txt.length} characters; the limit is ${MAX_ITEM_CHARS}.`, hint: 'For long documents use the "paragraphs" or "sentences" chunking mode on a .txt file.' });
+    const limit = essay ? MAX_DOC_CHARS : MAX_ITEM_CHARS;
+    if (txt.length > limit) {
+      issues.push({ severity: "error", code: "TEXT_TOO_LONG", field: textColumn, line: ln, record: i + 1, message: `Record ${i + 1} (line ${ln}) has ${txt.length} characters; the limit is ${limit}${essay ? " per document" : ""}.`, hint: essay ? "Split the document into several documents." : 'For long documents use a "document" chunking mode (e.g. essay_sentences) on a .txt file.' });
       return;
     }
     valid.push(r);

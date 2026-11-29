@@ -175,7 +175,7 @@ export function CreateProjectPage() {
                 key={opt.value}
                 type="button"
                 data-testid={`wiz-type-${opt.value}`}
-                onClick={() => setDataType(opt.value)}
+                onClick={() => { setDataType(opt.value); setChunkConfig((c) => ({ ...c, mode: opt.value === "document" ? "essay_sentences" : c.mode.startsWith("essay_") ? "row_per_item" : c.mode })); }}
                 aria-pressed={dataType === opt.value}
                 style={{
                   padding: "1.25rem",

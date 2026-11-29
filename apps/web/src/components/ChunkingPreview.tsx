@@ -1,7 +1,7 @@
 import { useI18n } from "../lib/i18n";
 
 export type ChunkConfig = {
-  mode: "row_per_item" | "dialogue_turns" | "paragraphs" | "sentences" | "sliding_window" | "custom_delimiter";
+  mode: "row_per_item" | "dialogue_turns" | "paragraphs" | "sentences" | "sliding_window" | "custom_delimiter" | "essay_sentences" | "essay_paragraphs";
   text_column?: string;
   speaker_column?: string;
   context_columns?: string[];
@@ -25,7 +25,9 @@ const MODES: ChunkConfig["mode"][] = [
   "paragraphs",
   "sentences",
   "sliding_window",
-  "custom_delimiter"
+  "custom_delimiter",
+  "essay_sentences",
+  "essay_paragraphs"
 ];
 
 export function ChunkingPreview({ config, onChange, columns = [], preview = [] }: Props) {
@@ -36,7 +38,9 @@ export function ChunkingPreview({ config, onChange, columns = [], preview = [] }
   const buildPreview = (): string[] => {
     const textCol = config.text_column ?? columns[0] ?? "text";
     if (preview.length === 0) return [];
-    const texts = preview.map((r) => r[textCol] ?? "").filter(Boolean);
+    const docMode = config.mode === "essay_sentences" || config.mode === "essay_paragraphs";
+    // in document modes "---" separates documents and "# " starts a title; neither is a unit
+    const texts = preview.map((r) => r[textCol] ?? "").filter(Boolean).filter((x) => !docMode || !/^(-{3,}|#\s)/.test(x.trim()));
 
     if (config.mode === "row_per_item") return texts.slice(0, 5);
 
@@ -44,7 +48,9 @@ export function ChunkingPreview({ config, onChange, columns = [], preview = [] }
       return texts.join("\n").split(/\n{2,}/).filter(Boolean).slice(0, 5);
     }
 
-    if (config.mode === "sentences") {
+    // document modes: the server treats every record (or every "---"-separated part of a text file) as one document
+    if (config.mode === "essay_paragraphs") return texts.join("\n\n").split(/\n\s*\n/).filter(Boolean).slice(0, 5);
+    if (config.mode === "sentences" || config.mode === "essay_sentences") {
       return texts.join(" ").split(/(?<=[.!?])\s+/).filter(Boolean).slice(0, 5);
     }
 

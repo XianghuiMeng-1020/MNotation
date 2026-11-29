@@ -13,6 +13,7 @@ import { getUser } from "./auth";
 import { getActiveScheme } from "./db";
 import { json, nowIso, parseJsonSafe, uid } from "./utils";
 import { LlmError, runProposal } from "./llm";
+import { getDocumentContext, llmDocumentText } from "./documentContext";
 import { parseEdAlParams, seededShuffle, selectEdAl, shannonEntropy, type EdAlParams, type Scored } from "./edal";
 import type { Phase2Deps } from "./phase2";
 
@@ -57,17 +58,21 @@ export function registerReannotationRoutes(app: Hono<{ Bindings: Env }>, deps: P
   async function advance(c: Context<{ Bindings: Env }>, projectId: string, runId: string, st: RunState): Promise<{ done: boolean }> {
     const labels = await labelsOf(c.env, projectId);
     const prompt = (await c.env.DB.prepare("SELECT prompt_text FROM prompts WHERE project_id=? AND prompt_key='prompt2'").bind(projectId).first<any>())?.prompt_text ?? "";
+    const docScope = (parseJsonSafe<any>(await cfg(c.env, projectId, "phase2_settings"), {}).llm_context_scope ?? "document") === "document";
     const batch = st.provider === "mock" ? MOCK_BATCH : LIVE_BATCH;
     const end = Math.min(st.idx + batch, st.candidate_ids.length);
     for (const itemId of st.candidate_ids.slice(st.idx, end)) {
       const row = await c.env.DB.prepare("SELECT content_text FROM data_items WHERE project_id=? AND item_id=?").bind(projectId, itemId).first<any>();
       if (!row) { st.warnings.push(`unit ${itemId} disappeared and was skipped`); continue; }
+      // same context rule as Phase 2 proposals (phase2_settings.llm_context_scope)
+      const dctx = docScope ? await getDocumentContext(c.env, projectId, itemId) : null;
+      const documentContext = dctx ? llmDocumentText(dctx) || undefined : undefined;
       const sampled: string[] = [];
       let failed = 0;
       for (let i = 0; i < st.params.sampleN; i++) {
         st.total_samples++;
         try {
-          const out = await runProposal(c.env, { text: row.content_text, labels, prompt, mode: "prompt2", mock: st.provider === "mock", temperature: st.params.temperature, sampleKey: `${st.params.seed}|${i}` });
+          const out = await runProposal(c.env, { text: row.content_text, labels, prompt, mode: "prompt2", mock: st.provider === "mock", temperature: st.params.temperature, sampleKey: `${st.params.seed}|${i}`, documentContext });
           if (out.valid && out.label) sampled.push(out.label); else failed++;
         } catch (e) {
           failed++;
@@ -205,7 +210,7 @@ export function registerReannotationRoutes(app: Hono<{ Bindings: Env }>, deps: P
     const runId = await cfg(c.env, projectId, "reannotation_run_id");
     if (!runId) return json(c, { error: "reannotation_not_open", message: "No re-annotation round has been published for this project yet." }, 403);
     const rows = await c.env.DB.prepare(
-      `SELECT s.item_id, s.selection_rank, di.content_text AS text,
+      `SELECT s.item_id, s.selection_rank, di.content_text AS text, di.parent_doc_id AS doc_id, di.chunk_index,
               r.label AS my_label,
               EXISTS(SELECT 1 FROM manual_labels ml WHERE ml.project_id=s.project_id AND ml.user_id=? AND ml.item_id=s.item_id AND ml.phase='normal') AS has_h1,
               EXISTS(SELECT 1 FROM h2_decisions d WHERE d.project_id=s.project_id AND d.user_id=? AND d.item_id=s.item_id) AS has_h2
@@ -215,6 +220,7 @@ export function registerReannotationRoutes(app: Hono<{ Bindings: Env }>, deps: P
     ).bind(user.userId, user.userId, user.userId, projectId, runId).all<any>();
     const units = (rows.results ?? []).map((r: any) => ({
       item_id: r.item_id, rank: r.selection_rank, text: r.text, my_label: r.my_label ?? null,
+      doc_id: r.doc_id ?? null, unit_index: r.doc_id ? r.chunk_index : null,
       kind: r.has_h1 ? "revisit" : "first_annotation",
       // a unit this participant already coded can be re-annotated only after their review of it is finished
       available: !r.has_h1 || !!r.has_h2,

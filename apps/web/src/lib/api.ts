@@ -13,6 +13,7 @@ export type Phase2Settings = {
   collect_human_explanation: boolean;
   collect_human_confidence: boolean;
   require_explanation_on_override: boolean;
+  llm_context_scope: "document" | "unit";
 };
 export type Phase2State = {
   open: boolean; opened_at: string | null; settings: Phase2Settings; role: string | null; conditions: LlmMode[]; demo_mode: boolean;
@@ -20,14 +21,18 @@ export type Phase2State = {
 };
 export type Phase2Proposal = {
   proposal_id: string; item_id: string; prompt_condition: LlmMode; proposed_label: string; provider: string; model: string | null; is_demo: boolean; created_at: string;
-  explanation: string | null; self_reported_confidence: number | null; confidence_note: string | null;
+  explanation: string | null; self_reported_confidence: number | null; confidence_note: string | null; context_scope?: "unit" | "document";
 };
 export type Phase2Unit = {
-  item_id: string; ordering: number; text: string; h1_label: string; proposal: Phase2Proposal | null;
+  item_id: string; ordering: number; text: string; h1_label: string; proposal: Phase2Proposal | null; doc_id?: string | null; unit_index?: number | null;
   decision: null | { decision_id: string; final_label: string; interaction_type: "accept" | "override" | "bulk_accept"; proposal_id: string; prompt_condition: LlmMode };
 };
 export type EdAlParamsBody = { candidate_k: number; top_h: number; sample_n: number; active_m: number; temperature: number; seed: number };
-export type ReannotationUnit = { item_id: string; rank: number; text: string; my_label: string | null; kind: "first_annotation" | "revisit"; available: boolean; blocked_reason: string | null };
+export type DocumentContextData = {
+  doc_id: string; doc_title: string | null; dataset_id: string; target_item_id: string; target_index: number;
+  units: Array<{ item_id: string; unit_index: number; paragraph_index: number; text: string }>;
+};
+export type ReannotationUnit = { item_id: string; rank: number; text: string; doc_id?: string | null; unit_index?: number | null; my_label: string | null; kind: "first_annotation" | "revisit"; available: boolean; blocked_reason: string | null };
 
 export type AttemptPayload = {
   shown_at_epoch_ms: number;
@@ -100,7 +105,7 @@ async function reqBlob(path: string, init?: RequestInit) {
 }
 
 export const api = {
-  login: (email: string, name?: string) => req("/api/auth/login", { method: "POST", body: JSON.stringify({ email, name }) }),
+  login: (email: string, password: string, name?: string) => req("/api/auth/login", { method: "POST", body: JSON.stringify({ email, password, name }) }),
   me: () => req("/api/auth/me"),
   logout: () => req("/api/auth/logout", { method: "POST" }),
 
@@ -140,6 +145,8 @@ export const api = {
   nextLabelItem: (id: string, phase: Phase, task: Task) => req(`/api/projects/${id}/labeling/next?phase=${phase}&task=${task}`),
   submitLabel: (id: string, body: unknown) => req(`/api/projects/${id}/labeling/submit`, { method: "POST", body: JSON.stringify(body) }),
   undoLabel: (id: string, body: unknown) => req(`/api/projects/${id}/labeling/undo`, { method: "POST", body: JSON.stringify(body) }),
+  getDocumentContext: (id: string, itemId: string) =>
+    req(`/api/projects/${id}/items/${encodeURIComponent(itemId)}/document-context`) as Promise<{ document: DocumentContextData | null }>,
   getLabelItem: (id: string, itemId: string) => req(`/api/projects/${id}/labeling/item/${itemId}`),
   getLabelComparison: (id: string, itemId: string) => req(`/api/projects/${id}/labeling/item/${itemId}/comparison`),
 

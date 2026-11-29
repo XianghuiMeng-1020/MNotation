@@ -88,6 +88,8 @@ export function DataUploader({ onSelected, disabled }: Props) {
     ["sentence_example.csv", t("import.example.sentence")],
     ["dialogue_example.csv", t("import.example.dialogue")],
     ["generic_example.json", t("import.example.generic")],
+    ["essays_example.txt", t("import.example.essays")],
+    ["essays_example.csv", t("import.example.essaysCsv")],
     ["essay_full_context_example.txt", t("import.example.essay")]
   ];
 

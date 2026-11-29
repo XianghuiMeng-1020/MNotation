@@ -1,10 +1,11 @@
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import type { Env } from "./types";
-import { requireAuth, getUser, createSessionCookieValue } from "./auth";
+import { requireAuth, getUser, createSessionCookieValue, hashPassword, verifyPassword, passwordIterations, PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH } from "./auth";
 import { json, nowIso, parseJsonSafe, uid } from "./utils";
 import { createProject, getActiveScheme, assertProjectMember } from "./db";
 import { chunkData } from "./chunker";
+import { getDocumentContext } from "./documentContext";
 import { parseImport, base64ToBytes, bytesToBase64, sanitizeFilename, MAX_UPLOAD_BYTES, type ImportIssue } from "./importer";
 import { pingLlm, suggestCodebookFromSamples } from "./llm";
 import { registerReannotationRoutes } from "./reannotation";
@@ -207,31 +208,75 @@ function cookieSite(url: string): string {
   return new URL(url).protocol === "https:" ? "SameSite=None; Secure" : "SameSite=Lax";
 }
 
-// Cookie-based login (no Cloudflare Access needed)
+const LOGIN_FAIL_WINDOW_MS = 15 * 60_000;
+const LOGIN_FAIL_MAX = 10;
+
+async function recentLoginFailures(env: Env, key: string): Promise<number> {
+  const row = await env.DB.prepare("SELECT count, window_start_ms FROM api_rate_buckets WHERE bucket_key=?").bind(key).first<{ count: number; window_start_ms: number }>();
+  return row && Date.now() - row.window_start_ms <= LOGIN_FAIL_WINDOW_MS ? row.count : 0;
+}
+
+async function recordLoginFailure(env: Env, key: string) {
+  const now = Date.now();
+  await env.DB.prepare(
+    "INSERT INTO api_rate_buckets(bucket_key,count,window_start_ms) VALUES(?,1,?) ON CONFLICT(bucket_key) DO UPDATE SET count=CASE WHEN ?-window_start_ms>? THEN 1 ELSE count+1 END, window_start_ms=CASE WHEN ?-window_start_ms>? THEN ? ELSE window_start_ms END"
+  ).bind(key, now, now, LOGIN_FAIL_WINDOW_MS, now, LOGIN_FAIL_WINDOW_MS, now).run();
+}
+
+/**
+ * E-mail + password sign-in. An account without a password (new, invited, or created before passwords existed)
+ * gets the password supplied at its first sign-in; afterwards that password is required. Failed attempts are limited per e-mail.
+ */
 app.post("/api/auth/login", async (c) => {
   if (!c.env.AUTH_COOKIE_SECRET) {
     return json(c, { error: "auth_unavailable" }, 503);
   }
-  const body = await readJsonBody<{ email?: string; name?: string }>(c);
+  const body = await readJsonBody<{ email?: string; name?: string; password?: unknown }>(c);
   if (!body) return json(c, { error: "invalid_json" }, 400);
   if (!body.email) return json(c, { error: "email required" }, 400);
   const email = body.email.trim().toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json(c, { error: "invalid_email" }, 400);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json(c, { error: "invalid_email", message: "Enter a valid e-mail address." }, 400);
+  const password = typeof body.password === "string" ? body.password : "";
+  if (!password) return json(c, { error: "password_required", message: "Enter your password." }, 400);
+  if (password.length > PASSWORD_MAX_LENGTH) return json(c, { error: "password_too_long", message: `Passwords are limited to ${PASSWORD_MAX_LENGTH} characters.` }, 400);
+  const failKey = `loginfail:${email}`;
+  if ((await recentLoginFailures(c.env, failKey)) >= LOGIN_FAIL_MAX) {
+    return json(c, { error: "too_many_attempts", message: "Too many failed sign-in attempts for this e-mail. Try again in 15 minutes." }, 429);
+  }
+  const invalid = async () => {
+    await recordLoginFailure(c.env, failKey);
+    return json(c, { error: "invalid_credentials", message: "E-mail or password is incorrect." }, 401);
+  };
   const displayName = body.name ?? email.split("@")[0];
 
-  // Check if a user was pre-created via project invite (user_id = "email:xxx")
-  const existing = await c.env.DB.prepare("SELECT user_id FROM users WHERE email=? LIMIT 1").bind(email).first<{ user_id: string }>();
-  const userId = existing?.user_id ?? email;
+  // a user pre-created by a project invite has user_id "email:<addr>"
+  type Account = { user_id: string; password_hash: string | null; password_set_at: string | null };
+  const readAccount = () => c.env.DB.prepare("SELECT user_id, password_hash, password_set_at FROM users WHERE email=? LIMIT 1").bind(email).first<Account>();
+  let account = await readAccount();
+  let passwordSet = false;
+  if (!account?.password_hash) {
+    if (password.length < PASSWORD_MIN_LENGTH) return json(c, { error: "password_too_short", message: `Choose a password of at least ${PASSWORD_MIN_LENGTH} characters for your first sign-in.` }, 400);
+    const userId = account?.user_id ?? email;
+    await c.env.DB.prepare("INSERT INTO users(user_id, email, display_name, created_at, last_active_at) VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO NOTHING")
+      .bind(userId, email, displayName, nowIso(), nowIso()).run();
+    const claimed = await c.env.DB.prepare("UPDATE users SET password_hash=?, password_set_at=? WHERE user_id=? AND password_hash IS NULL")
+      .bind(await hashPassword(password, passwordIterations(c.env)), nowIso(), userId).run();
+    passwordSet = (claimed.meta?.changes ?? 0) > 0;
+    account = await readAccount();
+    if (!account?.password_hash) return json(c, { error: "internal_error" }, 500);
+  }
+  // also covers a concurrent first sign-in that set a different password first
+  if (!passwordSet && !(await verifyPassword(password, account.password_hash!))) return invalid();
+  await c.env.DB.prepare("DELETE FROM api_rate_buckets WHERE bucket_key=?").bind(failKey).run();
+  await c.env.DB.prepare("UPDATE users SET display_name=CASE WHEN COALESCE(display_name,'')='' THEN ? ELSE display_name END, last_active_at=? WHERE user_id=?")
+    .bind(displayName, nowIso(), account.user_id).run();
 
-  await c.env.DB.prepare(
-    "INSERT INTO users(user_id, email, display_name, created_at, last_active_at) VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET display_name=CASE WHEN COALESCE(users.display_name,'')='' THEN excluded.display_name ELSE users.display_name END, last_active_at=excluded.last_active_at"
-  ).bind(userId, email, displayName, nowIso(), nowIso()).run();
-
-  const cookieVal = await createSessionCookieValue({ email, name: displayName, userId }, c.env);
+  const userId = account.user_id;
+  const cookieVal = await createSessionCookieValue({ email, name: displayName, userId, pv: account.password_set_at! }, c.env);
   const headers = new Headers();
   headers.set("Set-Cookie", `mnotation_user=${cookieVal}; Path=/; HttpOnly; ${cookieSite(c.req.url)}; Max-Age=604800`);
   headers.set("Content-Type", "application/json");
-  return new Response(JSON.stringify({ ok: true, user: { userId, email, displayName } }), { status: 200, headers });
+  return new Response(JSON.stringify({ ok: true, user: { userId, email, displayName }, password_set: passwordSet }), { status: 200, headers });
 });
 
 app.use("/api/*", requireAuth);
@@ -464,7 +509,7 @@ app.get("/api/projects/:id/members", async (c) => {
 });
 
 const D1_FALLBACK_MAX_BYTES = 700 * 1024;
-const CHUNK_MODES = new Set(["row_per_item", "dialogue_turns", "paragraphs", "sentences", "sliding_window", "custom_delimiter"]);
+const CHUNK_MODES = new Set(["row_per_item", "dialogue_turns", "paragraphs", "sentences", "sliding_window", "custom_delimiter", "essay_sentences", "essay_paragraphs"]);
 
 async function loadDatasetBytes(c: Context<{ Bindings: Env }>, projectId: string, ds: any): Promise<Uint8Array | null> {
   if (c.env.UPLOADS) {
@@ -594,7 +639,7 @@ app.post("/api/projects/:id/datasets/:datasetId/process", async (c) => {
   chunks.forEach((chunk) => {
     stmts.push(c.env.DB.prepare(
       "INSERT INTO data_items(item_id,dataset_id,project_id,ordering,content_text,context_json,meta_json,source_row,chunk_index,parent_doc_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
-    ).bind(uid("itm_"), datasetId, projectId, base + chunk.ordering, chunk.content_text, JSON.stringify(chunk.context_json ?? {}), "{}", null, chunk.ordering, null, now));
+    ).bind(uid("itm_"), datasetId, projectId, base + chunk.ordering, chunk.content_text, JSON.stringify(chunk.context_json ?? {}), "{}", null, chunk.chunk_index ?? chunk.ordering, chunk.parent_doc_id ?? null, now));
   });
   try {
     const BATCH = 100;
@@ -749,13 +794,25 @@ app.get("/api/projects/:id/labeling/next", async (c) => {
   const task = c.req.query("task") ?? "manual";
   const [row, prog] = await Promise.all([
     c.env.DB.prepare(
-      "SELECT a.item_id, d.content_text, d.context_json FROM assignments a INNER JOIN data_items d ON d.item_id=a.item_id WHERE a.project_id=? AND a.user_id=? AND a.phase=? AND a.task=? AND a.status='todo' ORDER BY a.ordering LIMIT 1"
+      "SELECT a.item_id, d.content_text, d.context_json, d.parent_doc_id AS doc_id, d.chunk_index AS unit_index FROM assignments a INNER JOIN data_items d ON d.item_id=a.item_id WHERE a.project_id=? AND a.user_id=? AND a.phase=? AND a.task=? AND a.status='todo' ORDER BY a.ordering LIMIT 1"
     ).bind(c.req.param("id"), user.userId, phase, task).first<any>(),
     c.env.DB.prepare(
       "SELECT SUM(CASE WHEN status='done' THEN 1 ELSE 0 END) AS done, COUNT(*) AS total FROM assignments WHERE project_id=? AND user_id=? AND phase=? AND task=?"
     ).bind(c.req.param("id"), user.userId, phase, task).first<any>()
   ]);
   return json(c, { item: row, progress: { done: Number(prog?.done ?? 0), total: Number(prog?.total ?? 0) } });
+});
+
+/** Parent-document text around a unit (document/essay chunk modes only). Text only: no labels or AI output. */
+app.get("/api/projects/:id/items/:itemId/document-context", async (c) => {
+  const projectId = c.req.param("id");
+  if (!(await getMemberRole(c.env, projectId, getUser(c).userId))) return json(c, { error: "forbidden_role" }, 403);
+  const ctx = await getDocumentContext(c.env, projectId, c.req.param("itemId"));
+  if (!ctx) {
+    const exists = await c.env.DB.prepare("SELECT 1 AS ok FROM data_items WHERE project_id=? AND item_id=?").bind(projectId, c.req.param("itemId")).first();
+    return exists ? json(c, { document: null }) : json(c, { error: "item_not_found" }, 404);
+  }
+  return json(c, { document: ctx });
 });
 
 app.post("/api/projects/:id/labeling/submit", async (c) => {

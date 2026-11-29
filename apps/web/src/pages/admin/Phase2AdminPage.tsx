@@ -69,6 +69,13 @@ export function Phase2AdminPage() {
             <option value="live">{t("adm2.provider.live")}</option>
           </select>
         </label>
+        <label style={{ display: "block", marginTop: 8 }}>{t("adm2.contextScope")}{" "}
+          <select value={s?.llm_context_scope ?? "document"} onChange={(e) => void setSetting({ llm_context_scope: e.target.value as "document" | "unit" })} data-testid="set-context-scope">
+            <option value="document">{t("adm2.contextScope.document")}</option>
+            <option value="unit">{t("adm2.contextScope.unit")}</option>
+          </select>
+        </label>
+        <p className="muted">{t("adm2.contextScopeHelp")}</p>
       </section>
 
       <section className="card">

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { DataItemDisplay } from "../../components/DataItemDisplay";
 import { LabelingCard } from "../../components/LabelingCard";
+import { DocumentContext } from "../../components/DocumentContext";
 import { LabelComparison } from "../../components/LabelComparison";
 import { ProgressRing } from "../../components/ProgressRing";
 import { api } from "../../lib/api";
@@ -179,6 +180,7 @@ export function LabelingPage() {
 
       {item ? (
         <>
+          {item.doc_id && <DocumentContext projectId={projectId} itemId={item.item_id} />}
           <DataItemDisplay item={item} projectId={projectId} labels={labels} />
           <LabelingCard labels={labels} onSubmit={submit} disabled={submitting} />
           <LabelComparison

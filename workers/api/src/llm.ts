@@ -13,6 +13,8 @@ export type RunInput = {
   temperature?: number;
   /** Distinguishes repeated samples of the same unit for the deterministic mock (ED-AL sampling). */
   sampleKey?: string;
+  /** Document context scope only: the parent document with the unit marked (see documentContext.llmDocumentText). */
+  documentContext?: string;
 };
 
 export type LlmRunResult = {
@@ -65,10 +67,17 @@ export function parseModelAnswer(text: string, labels: string[]): { label: strin
   return { label: null, confidence: null, reasoning: null, valid: false };
 }
 
-function buildSystemPrompt(input: RunInput) {
+export function buildSystemPrompt(input: RunInput) {
   const base = `${input.prompt}\nAllowed labels: ${input.labels.join(", ")}\nOutput JSON only: {"label":"ONE_ALLOWED_LABEL","confidence":0.0-1.0 (optional self-estimate),"reasoning":"short explanation"}`;
-  if (input.fewShotBlock) return `${base}\n\nExamples:\n${input.fewShotBlock}`;
-  return base;
+  const withContext = input.documentContext
+    ? `${base}\nThe user message contains the whole document for context; code ONLY the unit marked [[TARGET]] … [[/TARGET]] (repeated after "Unit to code").`
+    : base;
+  if (input.fewShotBlock) return `${withContext}\n\nExamples:\n${input.fewShotBlock}`;
+  return withContext;
+}
+
+export function buildUserMessage(input: Pick<RunInput, "text" | "documentContext">) {
+  return input.documentContext ? `Document:\n${input.documentContext}\n\nUnit to code:\n${input.text}` : input.text;
 }
 
 /** Deterministic demonstration provider. NOT a language model; results carry no evidence of model quality. */
@@ -102,7 +111,7 @@ async function chat(base: string, apiKey: string | undefined, model: string, inp
         temperature: input.temperature ?? 0,
         messages: [
           { role: "system", content: buildSystemPrompt(input) },
-          { role: "user", content: input.text }
+          { role: "user", content: buildUserMessage(input) }
         ]
       })
     });

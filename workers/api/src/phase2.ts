@@ -20,6 +20,7 @@ import { json, nowIso, parseJsonSafe, uid } from "./utils";
 import { LlmError, runProposal } from "./llm";
 import { classifyTransition, cohensKappa, TRANSITION_CATEGORIES } from "./transitions";
 import { csvCell } from "./exportUtils";
+import { getDocumentContext, llmDocumentText } from "./documentContext";
 
 export type Phase2Deps = {
   getMemberRole: (env: Env, projectId: string, userId: string) => Promise<string | null>;
@@ -37,6 +38,12 @@ export type Phase2Settings = {
   collect_human_confidence: boolean;
   /** explanation required when overriding (default false: never mandatory unless researcher opts in) */
   require_explanation_on_override: boolean;
+  /**
+   * What the model receives for units imported with a document (essay) mode: "document" = the parent document with
+   * the unit marked (bounded by LLM_CONTEXT_MAX_CHARS); "unit" = the unit text only. Units without a parent
+   * document always use "unit". The scope actually used is stored on every proposal (ai_proposals.context_scope).
+   */
+  llm_context_scope: "document" | "unit";
 };
 
 export const DEFAULT_PHASE2_SETTINGS: Phase2Settings = {
@@ -45,7 +52,8 @@ export const DEFAULT_PHASE2_SETTINGS: Phase2Settings = {
   show_ai_self_confidence: false,
   collect_human_explanation: false,
   collect_human_confidence: false,
-  require_explanation_on_override: false
+  require_explanation_on_override: false,
+  llm_context_scope: "document"
 };
 
 const CONDITIONS = ["prompt1", "prompt2", "custom"] as const;
@@ -88,6 +96,7 @@ function publicProposal(p: any, s: Phase2Settings) {
     model: p.model,
     is_demo: p.provider === "mock-deterministic",
     created_at: p.created_at,
+    context_scope: p.context_scope ?? "unit",
     explanation: s.show_ai_explanation ? p.explanation ?? null : null,
     self_reported_confidence: s.show_ai_self_confidence ? p.self_reported_confidence ?? null : null,
     confidence_note: s.show_ai_self_confidence ? "Model self-report; not a calibrated probability." : null
@@ -116,7 +125,15 @@ export function registerPhase2Routes(app: Hono<{ Bindings: Env }>, deps: Phase2D
     ).bind(projectId, itemId, condition).first<any>();
   }
 
-  async function promptContext(env: Env, projectId: string, condition: Condition, customText: string) {
+  /** The context the model gets for this unit under the project's settings, and the exact document text if any. */
+  async function modelContext(env: Env, projectId: string, itemId: string, settings: Phase2Settings): Promise<{ scope: "unit" | "document"; documentText?: string }> {
+    if (settings.llm_context_scope !== "document") return { scope: "unit" };
+    const ctx = await getDocumentContext(env, projectId, itemId);
+    const documentText = ctx ? llmDocumentText(ctx) : "";
+    return documentText ? { scope: "document", documentText } : { scope: "unit" };
+  }
+
+  async function promptContext(env: Env, projectId: string, condition: Condition, customText: string, scope: "unit" | "document" = "unit") {
     let text = customText;
     let version: number | null = null;
     if (condition !== "custom") {
@@ -130,7 +147,8 @@ export function registerPhase2Routes(app: Hono<{ Bindings: Env }>, deps: Phase2D
     const fewShotBlock = condition === "prompt2" || condition === "custom"
       ? (few.results ?? []).map((r: any) => `Label ${r.example_label}: ${String(r.content_text ?? "").slice(0, 400)}${r.note ? ` (${r.note})` : ""}`).join("\n")
       : "";
-    const sha = await sha256Hex(`${condition}\n${text}\n${fewShotBlock}`);
+    // the context scope is part of what the model receives, so it is part of the hash (unit scope keeps the pre-0017 hash)
+    const sha = await sha256Hex(`${condition}\n${text}\n${fewShotBlock}${scope === "document" ? "\ncontext_scope=document" : ""}`);
     return { text, version, fewShotBlock, sha };
   }
 
@@ -140,10 +158,11 @@ export function registerPhase2Routes(app: Hono<{ Bindings: Env }>, deps: Phase2D
     if (!item) return { status: 404, body: { error: "item_not_found", message: "That text unit does not exist in this project." } };
     const labels = [...(await allowedLabels(c.env, projectId))];
     if (labels.length === 0) return { status: 409, body: { error: "no_codebook", message: "The project has no codebook yet." } };
-    const ctx = await promptContext(c.env, projectId, condition, customText);
+    const mc = await modelContext(c.env, projectId, itemId, settings);
+    const ctx = await promptContext(c.env, projectId, condition, customText, mc.scope);
     let out;
     try {
-      out = await runProposal(c.env, { text: item.content_text, labels, prompt: ctx.text, mode: condition, fewShotBlock: ctx.fewShotBlock || undefined, mock: settings.llm_provider === "mock" });
+      out = await runProposal(c.env, { text: item.content_text, labels, prompt: ctx.text, mode: condition, fewShotBlock: ctx.fewShotBlock || undefined, mock: settings.llm_provider === "mock", documentContext: mc.documentText });
     } catch (e) {
       if (e instanceof LlmError) return { status: e.httpStatus, body: { error: e.code, message: e.message } };
       console.error("proposal failed", e);
@@ -152,8 +171,8 @@ export function registerPhase2Routes(app: Hono<{ Bindings: Env }>, deps: Phase2D
     const proposalId = uid("prop_");
     const valid = out.valid && out.label !== null && labels.includes(out.label);
     await c.env.DB.prepare(
-      "INSERT INTO ai_proposals(proposal_id,project_id,item_id,prompt_condition,prompt_version,prompt_sha256,provider,model,status,proposed_label,explanation,self_reported_confidence,raw_response,requested_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
-    ).bind(proposalId, projectId, itemId, condition, ctx.version, ctx.sha, out.provider, out.model, valid ? "valid" : "invalid_output", valid ? out.label : null, out.reasoning, out.confidence, out.raw.slice(0, 4000), getUser(c).userId, nowIso()).run();
+      "INSERT INTO ai_proposals(proposal_id,project_id,item_id,prompt_condition,prompt_version,prompt_sha256,provider,model,status,proposed_label,explanation,self_reported_confidence,raw_response,requested_by,created_at,context_scope) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+    ).bind(proposalId, projectId, itemId, condition, ctx.version, ctx.sha, out.provider, out.model, valid ? "valid" : "invalid_output", valid ? out.label : null, out.reasoning, out.confidence, out.raw.slice(0, 4000), getUser(c).userId, nowIso(), mc.scope).run();
     if (!valid) {
       return { status: 502, body: { error: "invalid_model_output", message: "The AI provider answered with something that is not one of the codebook labels, so it was not used. The raw response was kept for auditing.", proposal_id: proposalId } };
     }
@@ -196,6 +215,10 @@ export function registerPhase2Routes(app: Hono<{ Bindings: Env }>, deps: Phase2D
         next[k] = body[k];
       }
     }
+    if (body.llm_context_scope !== undefined) {
+      if (body.llm_context_scope !== "document" && body.llm_context_scope !== "unit") return json(c, { error: "invalid_setting", field: "llm_context_scope", message: 'llm_context_scope must be "document" or "unit".' }, 400);
+      next.llm_context_scope = body.llm_context_scope;
+    }
     if (next.require_explanation_on_override && !next.collect_human_explanation) next.collect_human_explanation = true;
     await cfgSet(c.env, projectId, "phase2_settings", JSON.stringify(next));
     await deps.appendAudit(c.env, projectId, getUser(c).userId, "phase2.settings", "project", projectId, next as any);
@@ -237,7 +260,7 @@ export function registerPhase2Routes(app: Hono<{ Bindings: Env }>, deps: Phase2D
       if (!customText) return json(c, { error: "missing_field", field: "custom_prompt_text", message: "Enter your custom prompt." }, 400);
       if (customText.length > MAX_TEXT) return json(c, { error: "text_too_long", field: "custom_prompt_text", message: `Custom prompts are limited to ${MAX_TEXT} characters.` }, 400);
     }
-    const ctx = await promptContext(c.env, projectId, condition, customText);
+    const ctx = await promptContext(c.env, projectId, condition, customText, (await modelContext(c.env, projectId, body.item_id, settings)).scope);
     if (!body.regenerate) {
       const isMock = settings.llm_provider === "mock" || c.env.LLM_FORCE_MOCK === "true";
       const existing = await c.env.DB.prepare(
@@ -286,7 +309,7 @@ export function registerPhase2Routes(app: Hono<{ Bindings: Env }>, deps: Phase2D
     const settings = await getPhase2Settings(c.env, projectId);
     // Only units for which the caller has already submitted H1.
     const rows = await c.env.DB.prepare(
-      `SELECT di.item_id, di.ordering, di.content_text, ml.label AS h1_label,
+      `SELECT di.item_id, di.ordering, di.content_text, di.parent_doc_id, di.chunk_index, ml.label AS h1_label,
               d.decision_id, d.final_label, d.interaction_type, d.proposal_id AS decided_proposal_id, d.prompt_condition AS decided_condition,
               (SELECT p.proposal_id FROM ai_proposals p WHERE p.project_id=di.project_id AND p.item_id=di.item_id AND p.prompt_condition=? AND p.status='valid' ORDER BY p.created_at DESC, p.rowid DESC LIMIT 1) AS proposal_id
        FROM manual_labels ml
@@ -301,6 +324,7 @@ export function registerPhase2Routes(app: Hono<{ Bindings: Env }>, deps: Phase2D
     }
     const units = (rows.results ?? []).map((r: any) => ({
       item_id: r.item_id, ordering: r.ordering, text: r.content_text, h1_label: r.h1_label,
+      doc_id: r.parent_doc_id ?? null, unit_index: r.parent_doc_id ? r.chunk_index : null,
       proposal: publicProposal(props.get(r.proposal_id), settings),
       decision: r.decision_id ? { decision_id: r.decision_id, final_label: r.final_label, interaction_type: r.interaction_type, proposal_id: r.decided_proposal_id, prompt_condition: r.decided_condition } : null
     }));
@@ -499,6 +523,7 @@ export function registerPhase2Routes(app: Hono<{ Bindings: Env }>, deps: Phase2D
       const rs = await c.env.DB.prepare("SELECT * FROM ai_proposals WHERE project_id=? ORDER BY created_at, rowid").bind(projectId).all<any>();
       records = (rs.results ?? []).map((p: any) => ({
         proposal_id: p.proposal_id, item_id: p.item_id, prompt_condition: p.prompt_condition, prompt_version: p.prompt_version, prompt_sha256: p.prompt_sha256,
+        context_scope: p.context_scope ?? "unit",
         provider: p.provider, model: p.model, is_demo: p.provider === "mock-deterministic" ? 1 : 0, status: p.status, proposed_label: p.proposed_label,
         ai_explanation: p.explanation, ai_self_reported_confidence: p.self_reported_confidence, created_at: p.created_at
       }));
@@ -521,7 +546,7 @@ function publicDecision(d: any) {
 }
 
 type ProvRow = {
-  user_id: string; email: string | null; item_id: string; ordering: number; content_text: string;
+  user_id: string; email: string | null; item_id: string; ordering: number; content_text: string; parent_doc_id: string | null; chunk_index: number | null; context_scope: string | null;
   h1_label: string; h1_created_at: string; h1_scheme_version: number;
   decision_id: string | null; proposal_id: string | null; prompt_condition: string | null; proposed_label: string | null;
   final_label: string | null; interaction_type: string | null; bulk_batch_id: string | null; active_ms: number | null;
@@ -533,7 +558,7 @@ type ProvRow = {
 
 async function loadProvenanceRows(env: Env, projectId: string): Promise<ProvRow[]> {
   const rs = await env.DB.prepare(
-    `SELECT ml.user_id, u.email, ml.item_id, di.ordering, di.content_text,
+    `SELECT ml.user_id, u.email, ml.item_id, di.ordering, di.content_text, di.parent_doc_id, di.chunk_index, p.context_scope,
             ml.label AS h1_label, ml.created_at AS h1_created_at, ml.scheme_version AS h1_scheme_version,
             d.decision_id, d.proposal_id, d.prompt_condition, d.proposed_label, d.final_label, d.interaction_type, d.bulk_batch_id,
             d.active_ms, d.human_explanation, d.human_confidence, d.created_at AS h2_created_at, d.h1_label AS h1_snapshot,
@@ -558,9 +583,9 @@ async function pseudonym(projectId: string, userId: string): Promise<string> {
 }
 
 export const PROVENANCE_COLUMNS = [
-  "participant_id", "item_id", "item_order", "unit_text",
+  "participant_id", "item_id", "item_order", "doc_id", "unit_index_in_doc", "unit_text",
   "h1_label", "h1_submitted_at", "h1_codebook_version", "h1_before_phase2_open", "h1_independence", "first_ai_exposure_at", "legacy_project",
-  "proposal_id", "prompt_condition", "provider", "is_demo", "model", "proposal_created_at", "ai_label",
+  "proposal_id", "prompt_condition", "context_scope", "provider", "is_demo", "model", "proposal_created_at", "ai_label",
   "h2_status", "h2_label", "h2_submitted_at", "interaction_type", "bulk_batch_id", "active_ms",
   "human_explanation", "human_confidence", "transition_code", "transition_category", "complete", "incomplete_reason"
 ];
@@ -590,11 +615,11 @@ function provenanceRecord(r: ProvRow, pseudo: Map<string, string>, includeText: 
   const decided = r.decision_id !== null;
   const rec: Record<string, unknown> = {
     participant_id: pseudo.get(r.user_id) ?? "",
-    item_id: r.item_id, item_order: r.ordering, unit_text: includeText ? r.content_text : "",
+    item_id: r.item_id, item_order: r.ordering, doc_id: r.parent_doc_id ?? "", unit_index_in_doc: r.parent_doc_id ? r.chunk_index ?? "" : "", unit_text: includeText ? r.content_text : "",
     h1_label: r.h1_label, h1_submitted_at: r.h1_created_at, h1_codebook_version: r.h1_scheme_version,
     h1_before_phase2_open: openedAt === null || r.h1_created_at < openedAt ? 1 : 0,
     h1_independence: h1Independence(r), first_ai_exposure_at: r.first_exposed_at ?? "", legacy_project: r.project_schema === null ? 1 : 0,
-    proposal_id: r.proposal_id ?? "", prompt_condition: r.prompt_condition ?? "", provider: r.provider ?? "",
+    proposal_id: r.proposal_id ?? "", prompt_condition: r.prompt_condition ?? "", context_scope: r.proposal_id ? r.context_scope ?? "unit" : "", provider: r.provider ?? "",
     is_demo: r.provider === "mock-deterministic" ? 1 : r.provider ? 0 : "", model: r.model ?? "", proposal_created_at: r.proposal_created_at ?? "", ai_label: r.proposed_label ?? "",
     h2_status: decided ? "submitted" : "missing", h2_label: r.final_label ?? "", h2_submitted_at: r.h2_created_at ?? "",
     interaction_type: r.interaction_type ?? "", bulk_batch_id: r.bulk_batch_id ?? "", active_ms: r.active_ms ?? "",

@@ -9,12 +9,12 @@ where "Use example" loads it directly). All example content is synthetic.
 | **Sentence** | one independent sentence per record | `sentence_example.csv`, `sentence_example.jsonl` | `Row per Item` |
 | **Dialogue** | one utterance (turn) per record; the speaker is kept with the unit | `dialogue_example.csv` | `Dialogue Turns` |
 | **Generic** | any record that has a text field (survey answer, comment, note) | `generic_example.json`, `generic_example.txt` | `Row per Item` |
-| **Document** (essay) | a long text split into codable units (sentences or paragraphs) | `essay_full_context_example.txt` | `Sentences` or `Paragraphs` |
+| **Document** (essay) | one sentence or paragraph of a complete essay, coded with the whole essay shown around it | `essays_example.txt`, `essays_example.csv` | `Essay / document → sentences` or `Essay / document → paragraphs` |
 
 ## Accepted files
 
 `csv`, `tsv`, `json` (array of objects), `jsonl`, `txt`, `md`, `xlsx`, `docx`, `pdf`. UTF-8 with or without BOM (Chinese text is supported).
-Limits: 10 MB per file, 50 000 records, 20 000 characters per record.
+Limits: 10 MB per file, 50 000 records, 20 000 characters per record (200 000 characters per document in the essay / document modes).
 
 The text column is detected from `text, content, sentence, utterance, message, essay, body, document, transcript`; you can choose another column in step 4.
 An `id` column is optional; if present it must be unique.
@@ -45,8 +45,54 @@ turn,speaker,text
 
 **Generic (TXT)** — one text per line.
 
-**Document / essay (TXT)** — a long text with blank lines between paragraphs. Choose *Sentences* (one unit per sentence) or *Paragraphs*.
-Each unit is shown on its own: the surrounding text is **not** displayed next to the unit in the current version (a known limitation, see `docs/KNOWN_LIMITATIONS.md`). If coders need the surrounding context, keep the context in the unit itself (e.g. use paragraphs) or use `Row per Item` with a context column.
+### Document / essay mode (full-essay context)
+
+Pick the data type **Document** in the wizard and the chunking mode **Essay / document → sentences** (one unit per sentence)
+or **Essay / document → paragraphs** (one unit per paragraph). Each input document is kept as a whole; its units are what
+participants code.
+
+**TXT / MD** — one or more essays. Separate essays with a line containing only `---`. An essay may start with a title line
+`# Title`. Blank lines separate paragraphs.
+
+```text
+# Essay A: Online learning
+Online learning gave me more flexibility. I could watch lectures at night.
+
+However, I missed talking to classmates.
+---
+# Essay B: Group projects
+Group projects taught me to plan. ...
+```
+
+The essays get the ids `doc_1`, `doc_2`, … in file order.
+
+**CSV / TSV / JSON / JSONL / XLSX** — one essay per record. The essay id is taken from the first of `doc_id`, `document_id`,
+`essay_id`, `id` that exists (otherwise `doc_N`); an optional `title` column is shown as the essay title; paragraphs inside the text
+cell are separated by a blank line.
+
+```csv
+doc_id,title,text
+essay_A,Online learning,"Online learning gave me more flexibility. I could watch lectures at night.
+
+However, I missed talking to classmates."
+```
+
+**DOCX / PDF** — the whole file is one essay (`doc_1`), paragraphs as in the file.
+
+What this gives you:
+
+* Every unit stores its essay id and its position in the essay (1, 2, 3 …), plus the paragraph number.
+* **Phase 1** shows the complete essay above the coding form with the unit being coded highlighted, scrolled into view and
+  labelled "unit *i* of *n* in this document". The essay is context only; nothing about the AI is shown.
+* **Phase 2** shows, next to every AI suggestion, a "Show document" toggle that opens the same essay with the unit highlighted.
+* What the AI model receives is set by the administrator (Phase 2 settings, "Context sent to the model"): by default the essay
+  with the unit marked as `[[TARGET]] … [[/TARGET]]` (whole units around the unit, at most 8 000 characters, cuts shown as `[…]`),
+  or only the unit text. The scope used is stored on every AI suggestion (`context_scope`) and is part of the prompt hash.
+* Exports carry `doc_id` and `unit_index_in_doc`, so every essay can be rebuilt by grouping on `doc_id` and sorting on
+  `unit_index_in_doc` (see `docs/DATA_DICTIONARY.md`).
+
+The older chunking modes *Sentences* and *Paragraphs* still exist for compatibility: they cut a text into isolated units
+without document context.
 
 ## What happens to bad files
 

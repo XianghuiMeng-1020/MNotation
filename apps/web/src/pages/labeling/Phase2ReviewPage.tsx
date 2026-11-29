@@ -5,6 +5,7 @@ import { api, describeApiError, type LlmMode, type Phase2State, type Phase2Unit 
 import { useI18n } from "../../lib/i18n";
 import { toUiError, type UiError } from "../../lib/phase2Errors";
 import { useViewTimer } from "../../hooks/useViewTimer";
+import { DocumentContext } from "../../components/DocumentContext";
 
 type RowUi = { busy?: "proposal" | "decide"; error?: UiError; changing?: boolean; finalLabel?: string; explanation?: string; confidence?: string };
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
@@ -21,7 +22,8 @@ export function Phase2ReviewPage() {
   const [fatal, setFatal] = useState<string>("");
   const [notice, setNotice] = useState("");
   const [ui, setUi] = useState<Record<string, RowUi>>({});
-  const [bulk, setBulk] = useState<{ confirm: boolean; busy: boolean; error?: UiError }>({ confirm: false, busy: false });
+  // `items` is frozen when the dialog opens: exactly the units and proposal ids listed in the dialog are sent
+  const [bulk, setBulk] = useState<{ confirm: boolean; busy: boolean; error?: UiError; items: Array<{ item_id: string; proposal_id: string; label: string; text: string }>; leftOut: number }>({ confirm: false, busy: false, items: [], leftOut: 0 });
   const [fetchAll, setFetchAll] = useState<{ running: boolean; done: number; total: number }>({ running: false, done: 0, total: 0 });
   const stopAll = useRef(false);
   // one request id per pending action: a retry after a dropped connection re-uses it, so the server can never record it twice
@@ -112,24 +114,36 @@ export function Phase2ReviewPage() {
   };
 
   const pendingWithProposal = useMemo(() => units.filter((u) => !u.decision && u.proposal), [units]);
-  const bulkKey = useMemo(() => `${condition}|${pendingWithProposal.map((u) => `${u.item_id}=${u.proposal!.proposal_id}`).join(",")}`, [condition, pendingWithProposal]);
+  const pendingWithout = useMemo(() => units.filter((u) => !u.decision && !u.proposal), [units]);
+  const failedCount = pendingWithout.filter((u) => ui[u.item_id]?.error).length;
+  // while any suggestion is still being generated the set of acceptable units is not final: no bulk acceptance
+  const proposalsLoading = fetchAll.running || Object.values(ui).some((r) => r.busy === "proposal");
+
+  const openBulk = () => {
+    if (proposalsLoading || pendingWithProposal.length === 0) return;
+    setBulk({
+      confirm: true, busy: false, leftOut: pendingWithout.length,
+      items: pendingWithProposal.map((u) => ({ item_id: u.item_id, proposal_id: u.proposal!.proposal_id, label: u.proposal!.proposed_label, text: u.text }))
+    });
+  };
 
   const acceptAll = async () => {
-    // exactly what is on screen right now, with the exact proposal ids that are displayed
-    const items = pendingWithProposal.map((u) => ({ item_id: u.item_id, proposal_id: u.proposal!.proposal_id }));
+    const items = bulk.items.map(({ item_id, proposal_id }) => ({ item_id, proposal_id }));
     if (!items.length) return;
+    const bulkKey = `${condition}|${items.map((i) => `${i.item_id}=${i.proposal_id}`).join(",")}`;
     crids.current[bulkKey] ??= uuid();
     setBulk((b) => ({ ...b, busy: true, error: undefined }));
     try {
       const r: any = await api.acceptAllPhase2(projectId, { prompt_condition: condition, items, expected_count: items.length, client_request_id: crids.current[bulkKey] });
       delete crids.current[bulkKey];
-      setBulk({ confirm: false, busy: false });
-      setNotice(t("p2.acceptAllDone", { n: r.accepted }));
+      const leftOut = bulk.leftOut;
+      setBulk({ confirm: false, busy: false, items: [], leftOut: 0 });
+      setNotice(leftOut > 0 ? `${t("p2.acceptAllDone", { n: r.accepted })} ${t("p2.acceptAllRemaining", { n: leftOut })}` : t("p2.acceptAllDone", { n: r.accepted }));
       await load(false);
     } catch (e) {
       const ui2 = toUiError(e);
       if (!ui2.network) delete crids.current[bulkKey];
-      setBulk({ confirm: !ui2.reload, busy: false, error: ui2 });
+      setBulk((b) => ({ ...b, confirm: !ui2.reload, busy: false, error: ui2 }));
       await reloadAfter(ui2);
     }
   };
@@ -209,21 +223,33 @@ export function Phase2ReviewPage() {
                     <button className="btn sm" onClick={() => { stopAll.current = true; }}>{t("p2.stopGetting")}</button>
                   </>
                 )}
-                <button className="btn primary" disabled={pendingWithProposal.length === 0 || bulk.busy} onClick={() => setBulk({ confirm: true, busy: false })} data-testid="accept-all">
-                  {t("p2.acceptAll", { n: pendingWithProposal.length })}
+                <button className="btn primary" disabled={pendingWithProposal.length === 0 || bulk.busy || proposalsLoading} onClick={openBulk} data-testid="accept-all">
+                  {proposalsLoading ? t("p2.acceptAllWaiting") : t("p2.acceptAll", { n: pendingWithProposal.length })}
                 </button>
+              </div>
+              <div className="muted" role="status" data-testid="p2-readiness" data-ready={pendingWithProposal.length} data-missing={pendingWithout.length} data-failed={failedCount}>
+                {t("p2.readiness", { ready: pendingWithProposal.length, pending: pendingWithProposal.length + pendingWithout.length })}
+                {failedCount > 0 && <> · <span className="text-danger">{t("p2.readinessFailed", { n: failedCount })}</span></>}
               </div>
 
               {bulk.confirm && (
                 <div className="card dialog" role="dialog" aria-modal="true" aria-labelledby="aa-title" data-testid="accept-all-dialog">
                   <h3 id="aa-title" style={{ marginTop: 0 }}>{t("p2.acceptAllTitle")}</h3>
-                  <p>{t("p2.acceptAllBody", { n: pendingWithProposal.length, cond: t(`p2.cond.${condition}`) })}</p>
+                  <p>{t("p2.acceptAllBody", { n: bulk.items.length, cond: t(`p2.cond.${condition}`) })}</p>
+                  {bulk.leftOut > 0 && <div className="notice-box" role="note" data-testid="accept-all-partial">{t("p2.acceptAllPartial", { n: bulk.leftOut })}</div>}
+                  <ol className="bulk-list" data-testid="accept-all-items">
+                    {bulk.items.map((i) => (
+                      <li key={i.item_id} data-testid="accept-all-item" data-item-id={i.item_id} data-proposal-id={i.proposal_id}>
+                        <span className="chip chip-ai">{i.label}</span> <span dir="auto">{i.text.length > 120 ? `${i.text.slice(0, 120)}…` : i.text}</span>
+                      </li>
+                    ))}
+                  </ol>
                   {bulk.error && <div className="error-box" role="alert" data-testid="accept-all-error">{msg(bulk.error)}</div>}
                   <div className="btn-group">
-                    <button className="btn primary" onClick={acceptAll} disabled={bulk.busy || pendingWithProposal.length === 0} data-testid="accept-all-confirm">
-                      {bulk.busy ? t("p2.working") : t("p2.acceptAllConfirm", { n: pendingWithProposal.length })}
+                    <button className="btn primary" onClick={acceptAll} disabled={bulk.busy || bulk.items.length === 0} data-testid="accept-all-confirm">
+                      {bulk.busy ? t("p2.working") : t("p2.acceptAllConfirm", { n: bulk.items.length })}
                     </button>
-                    <button className="btn" onClick={() => setBulk({ confirm: false, busy: false })} disabled={bulk.busy}>{t("p2.cancel")}</button>
+                    <button className="btn" onClick={() => setBulk({ confirm: false, busy: false, items: [], leftOut: 0 })} disabled={bulk.busy} data-testid="accept-all-cancel">{t("p2.cancel")}</button>
                     {bulk.error?.network && <button className="btn" onClick={acceptAll}>{t("p2.retry")}</button>}
                   </div>
                 </div>
@@ -237,9 +263,11 @@ export function Phase2ReviewPage() {
                   const alt = labels.filter((l) => l !== p?.proposed_label);
                   const needExplanation = state.settings.require_explanation_on_override;
                   const canSubmitChange = !!row.finalLabel && (!needExplanation || !!row.explanation?.trim());
+                  const unitState = d ? "decided" : row.busy === "proposal" ? "loading" : p ? "ready" : row.error ? "failed" : "pending";
                   return (
-                    <li key={u.item_id} className={`card unit-card${d ? " decided" : ""}`} ref={timer.register(u.item_id)} data-testid="unit-card" data-item-id={u.item_id}>
+                    <li key={u.item_id} className={`card unit-card${d ? " decided" : ""}`} ref={timer.register(u.item_id)} data-testid="unit-card" data-item-id={u.item_id} data-state={unitState}>
                       <div className="unit-text" dir="auto">{u.text}</div>
+                      {u.doc_id && <DocumentContext projectId={projectId} itemId={u.item_id} collapsible />}
                       <div className="unit-meta">{t("p2.yourLabel")}: <span className="chip">{u.h1_label}</span></div>
 
                       {d ? (

@@ -13,10 +13,11 @@ const LABELS = ["POSITIVE", "NEGATIVE", "NEUTRAL"];
 const REMOVED = [/\/api\/llm\/(run|accept|run-essay)\b/, /\/api\/units\/next/, /\/api\/session\//, /\/api\/projects\/[^/]+\/llm\/(run|accept|results)/];
 
 const MODES = [
-  { name: "sentence", file: "sentence_example.csv", type: "sentence", chunk: "row_per_item", min: 5 },
-  { name: "dialogue", file: "dialogue_example.csv", type: "dialogue", chunk: "dialogue_turns", min: 5 },
-  { name: "generic", file: "generic_example.json", type: "generic", chunk: "row_per_item", min: 3 },
-  { name: "essay-full-context", file: "essay_full_context_example.txt", type: "document", chunk: "sentences", min: 5 }
+  { name: "sentence", file: "sentence_example.csv", type: "sentence", chunk: "row_per_item", min: 5, doc: false },
+  { name: "dialogue", file: "dialogue_example.csv", type: "dialogue", chunk: "dialogue_turns", min: 5, doc: false },
+  { name: "generic", file: "generic_example.json", type: "generic", chunk: "row_per_item", min: 3, doc: false },
+  { name: "essay-full-context", file: "essays_example.txt", type: "document", chunk: "essay_sentences", min: 10, doc: true },
+  { name: "essay-csv-paragraphs", file: "essays_example.csv", type: "document", chunk: "essay_paragraphs", min: 6, doc: true }
 ] as const;
 
 function guards(page: Page) {
@@ -41,14 +42,30 @@ async function expectNoHorizontalOverflow(page: Page, where: string) {
   expect(o.sw, `${where}: page is ${o.sw}px wide in a ${o.iw}px viewport`).toBeLessThanOrEqual(o.iw + 1);
 }
 
-async function login(page: Page, tag: string, locale: "en" | "zh-Hans" = "en") {
+async function login(page: Page, tag: string, locale: "en" | "zh-Hans" = "en", email = `e2e-${tag}-${Date.now()}@example.org`, password = "e2e-password-123") {
   await page.addInitScript((l) => localStorage.setItem("labeling_locale", l), locale);
   await page.goto("/login");
-  await page.locator("#login-email").fill(`e2e-${tag}-${Date.now()}@example.org`);
+  await page.locator("#login-email").fill(email);
+  await page.locator("#login-password").fill(password);
   await page.locator("#login-display-name").fill(`E2E ${tag}`);
   await page.getByRole("button", { name: /→/ }).click();
   await page.waitForURL("**/projects");
 }
+
+test("sign-in: the first sign-in sets the password, a wrong password is refused, the right one works", async ({ page, context }) => {
+  const email = `e2e-pw-${Date.now()}@example.org`;
+  await login(page, "pw", "en", email, "first-password-1");
+  await context.clearCookies();
+  await page.goto("/login");
+  await page.locator("#login-email").fill(email);
+  await page.locator("#login-password").fill("not-the-password");
+  await page.getByRole("button", { name: /→/ }).click();
+  await expect(page.getByTestId("login-error")).toHaveText("E-mail or password is incorrect.");
+  await expect(page).toHaveURL(/\/login$/);
+  await page.locator("#login-password").fill("first-password-1");
+  await page.getByRole("button", { name: /→/ }).click();
+  await page.waitForURL("**/projects");
+});
 
 async function createProject(page: Page, m: (typeof MODES)[number], tag: string) {
   await page.goto("/projects/new");
@@ -102,6 +119,23 @@ for (const m of MODES) {
     const count = resp.body.items.length;
     expect(count).toBeGreaterThanOrEqual(m.min);
 
+    if (m.doc) {
+      // Phase 1 for a document unit: the whole essay is shown around the unit, the unit is highlighted, no AI anywhere
+      const docs = new Set(resp.body.items.map((i: any) => i.parent_doc_id));
+      expect(docs.size).toBeGreaterThanOrEqual(2);
+      expect(resp.body.items.every((i: any) => i.parent_doc_id && i.chunk_index > 0)).toBe(true);
+      await page.goto(`/projects/${id}/label`);
+      const ctx = page.getByTestId("doc-context");
+      await expect(ctx).toBeVisible();
+      await expect(ctx.getByTestId("doc-target")).toHaveCount(1);
+      const target = (await ctx.getByTestId("doc-target").innerText()).trim();
+      await expect(page.locator(".card p").filter({ hasText: target }).first()).toBeVisible(); // the unit being coded
+      expect(await ctx.locator(".doc-context-body p span").count()).toBeGreaterThan(0); // other sentences of the same document
+      await expect(ctx.getByTestId("doc-position")).toContainText(/of|\//);
+      await expect(page.locator("body")).not.toContainText(/AI suggest|AI 建议|AI 建議/);
+      await expectNoHorizontalOverflow(page, "Phase 1 with document context");
+    }
+
     // H1 (independent human labels)
     const labelled = await labelEverything(page, id);
     expect(labelled).toBe(count);
@@ -120,6 +154,14 @@ for (const m of MODES) {
     await expect(page.getByTestId("proposal")).toHaveCount(count);
     await expectNoHorizontalOverflow(page, "review page");
     const cards = page.getByTestId("unit-card");
+    if (m.doc) {
+      // Phase 2: the proposal is shown next to the same document context
+      const unitText = (await cards.nth(0).locator(".unit-text").innerText()).trim();
+      await cards.nth(0).getByTestId("doc-toggle").click();
+      await expect(cards.nth(0).getByTestId("doc-target")).toHaveText(unitText);
+      await expect(cards.nth(0).getByTestId("proposal")).toBeVisible();
+      await expectNoHorizontalOverflow(page, "review page with document context");
+    }
     await cards.nth(0).getByTestId("accept").click();
     await expect(cards.nth(0).getByTestId("decision")).toHaveAttribute("data-interaction", "accept");
     await cards.nth(1).getByTestId("change").click();
@@ -148,8 +190,12 @@ for (const m of MODES) {
     const [dl] = await Promise.all([page.waitForEvent("download"), page.getByTestId("export-units-csv").click()]);
     const csv = readFileSync((await dl.path())!, "utf8");
     const header = csv.replace(/^\uFEFF/, "").split("\n")[0];
-    for (const col of ["h1_label", "ai_label", "h2_label", "transition_category", "h1_independence"]) expect(header).toContain(col);
+    for (const col of ["h1_label", "ai_label", "h2_label", "transition_category", "h1_independence", "doc_id", "unit_index_in_doc", "context_scope"]) expect(header).toContain(col);
     expect(csv.split("\n").filter(Boolean).length - 1).toBe(count);
+    if (m.doc) {
+      const units = await page.evaluate(async (pid) => (await (await fetch(`/api/projects/${pid}/export/provenance?table=units&format=json`, { credentials: "include" })).json()).records, id);
+      expect(units.every((u: any) => u.doc_id && u.unit_index_in_doc > 0 && u.context_scope === "document")).toBe(true);
+    }
     expect(csv).not.toMatch(/e2e-[a-z-]+-\d+@example\.org/); // no e-mail address in the pseudonymised export
 
     expect(bad).toEqual([]);
@@ -202,6 +248,82 @@ test("sentence mode: ED-AL run, publish and re-annotation in the browser", async
   await page.reload();
   await expect(page.getByTestId("re-saved")).toHaveCount(3);
   expect(bad).toEqual([]);
+});
+
+test("Accept All cannot run early or silently partially: slow and failed suggestions, exact batch, recovery", async ({ page }) => {
+  const bad = guards(page);
+  await login(page, "early");
+  const id = await createProject(page, MODES[0], "early");
+  await labelEverything(page, id);
+  await page.goto(`/projects/${id}/review/admin`);
+  await page.getByTestId("set-provider").selectOption("mock");
+  await page.getByTestId("toggle-open").click();
+  await expect(page.getByTestId("p2-status")).toContainText(/open/i);
+
+  await page.goto(`/projects/${id}/review`);
+  const cards = page.getByTestId("unit-card");
+  await expect(cards.first()).toBeVisible();
+  const count = await cards.count();
+  const failedId = await cards.nth(1).getAttribute("data-item-id");
+  // every suggestion request is slow; the one for the second unit fails with a provider error
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  await page.route("**/phase2/proposal", async (route) => {
+    await gate;
+    const body = route.request().postDataJSON();
+    if (body.item_id === failedId) return route.fulfill({ status: 502, contentType: "application/json", body: JSON.stringify({ error: "llm_upstream_error", message: "The AI provider failed unexpectedly." }) });
+    return route.continue();
+  });
+  await page.getByTestId("get-all").click();
+  // while suggestions are loading Accept All is disabled and says why; forcing a click does nothing
+  const aa = page.getByTestId("accept-all");
+  await expect(aa).toBeDisabled();
+  await expect(aa).toContainText(/Waiting/i);
+  await aa.click({ force: true });
+  await expect(page.getByTestId("accept-all-dialog")).toHaveCount(0);
+  release();
+
+  // readiness is stated: count-1 ready, 1 failed; the failed unit is marked failed, not reviewed
+  const ready = page.getByTestId("p2-readiness");
+  await expect(ready).toHaveAttribute("data-ready", String(count - 1), { timeout: 60_000 });
+  await expect(ready).toHaveAttribute("data-failed", "1");
+  const failedCard = page.locator(`[data-testid="unit-card"][data-item-id="${failedId}"]`);
+  await expect(failedCard).toHaveAttribute("data-state", "failed");
+  await expect(failedCard.getByTestId("unit-error")).toBeVisible();
+  await expect(failedCard.getByTestId("decision")).toHaveCount(0);
+
+  // the dialog names exactly the units that will be accepted and says that one is left out
+  await expect(aa).toBeEnabled();
+  await aa.click();
+  const dlg = page.getByTestId("accept-all-dialog");
+  await expect(dlg.getByTestId("accept-all-partial")).toBeVisible();
+  const listed = dlg.getByTestId("accept-all-item");
+  await expect(listed).toHaveCount(count - 1);
+  const listedIds = await listed.evaluateAll((els) => els.map((e) => e.getAttribute("data-item-id")));
+  expect(listedIds).not.toContain(failedId);
+  await dlg.getByTestId("accept-all-confirm").click();
+  await expect(page.getByTestId("p2-notice")).toContainText(String(count - 1));
+  await expect(page.getByTestId("p2-notice")).toContainText(/still waiting/i);
+  await expect(page.getByTestId("decision")).toHaveCount(count - 1);
+  await expect(failedCard.getByTestId("decision")).toHaveCount(0);
+  // completion status is not overstated
+  await expect(page.getByTestId("p2-progress")).toContainText(`${count - 1} of ${count}`);
+
+  // recovery: the provider works again; the unit gets its suggestion and is decided individually
+  await page.unroute("**/phase2/proposal");
+  await failedCard.getByTestId("get-suggestion").click();
+  await expect(failedCard.getByTestId("proposal")).toBeVisible();
+  await failedCard.getByTestId("accept").click();
+  await expect(failedCard.getByTestId("decision")).toHaveAttribute("data-interaction", "accept");
+  await expect(page.getByTestId("p2-progress")).toContainText(`${count} of ${count}`);
+
+  // server record: one batch with exactly the listed units, the recovered unit as an individual accept
+  const recs = await page.evaluate(async (pid) => (await (await fetch(`/api/projects/${pid}/export/provenance?table=units&format=json`, { credentials: "include" })).json()).records, id);
+  const bulk = recs.filter((r: any) => r.interaction_type === "bulk_accept");
+  expect(bulk.map((r: any) => r.item_id).sort()).toEqual([...listedIds].sort());
+  expect(new Set(bulk.map((r: any) => r.bulk_batch_id)).size).toBe(1);
+  expect(recs.find((r: any) => r.item_id === failedId).interaction_type).toBe("accept");
+  expect(bad.filter((b) => !/^502 POST \/api\/projects\/[^/]+\/phase2\/proposal$/.test(b))).toEqual([]); // the injected failure only
 });
 
 test("malformed files are rejected with a readable message and the wizard cannot proceed", async ({ page }) => {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 
-type Item = { item_id: string; content_text: string; context_json?: any };
+type Item = { item_id: string; content_text: string; context_json?: any; doc_id?: string | null };
 
 export function DataItemDisplay({
   item,
@@ -54,7 +54,7 @@ export function DataItemDisplay({
           Select text to create a span annotation (V3). {saving ? "Saving…" : spanNote}
         </p>
       )}
-      {item.context_json ? <pre>{JSON.stringify(item.context_json, null, 2)}</pre> : null}
+      {item.context_json && !item.doc_id ? <pre>{JSON.stringify(item.context_json, null, 2)}</pre> : null}
     </div>
   );
 }

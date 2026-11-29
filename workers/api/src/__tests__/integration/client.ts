@@ -21,9 +21,9 @@ export const devRuntime = { restartRetries: 0 };
 
 export class Client {
   cookie = "";
-  constructor(public email: string) {}
+  constructor(public email: string, public password = `test-password-${email}`) {}
   async login(): Promise<this> {
-    const r = await slot(() => fetch(`${API}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: this.email }) }));
+    const r = await slot(() => fetch(`${API}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: this.email, password: this.password }) }));
     if (!r.ok) throw new Error(`login failed ${r.status} ${await r.text()}`);
     const sc = r.headers.get("set-cookie") ?? "";
     this.cookie = sc.split(";")[0];

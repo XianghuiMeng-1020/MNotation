@@ -16,6 +16,14 @@ A decision is bound to the **submitted `proposal_id`**, never to "the latest pro
 Accept All sends the exact list `{item_id, proposal_id}` that the participant sees; the server rejects the whole batch (HTTP 409, nothing written) if any entry is stale, duplicated, not the caller's, already decided, or if the count differs.
 Retrying the same request (same `client_request_id` and payload) is idempotent; the same id with a different payload is `idempotency_conflict`.
 
+## What the model saw (`context_scope`)
+For units imported with an essay / document mode, the Phase 2 setting `llm_context_scope` decides what is sent to the model:
+`document` (default) sends the essay with the unit marked `[[TARGET]] … [[/TARGET]]` (whole units around the unit, at most 8 000 characters,
+cuts marked `[…]`) followed by the unit text, and the system prompt tells the model to code only the marked unit; `unit` sends only the unit text.
+Each proposal stores the scope it was generated with in `ai_proposals.context_scope` (`document`, `unit`; NULL = generated before this column existed, i.e. unit text only, and exported as `unit`).
+The document scope is part of `prompt_sha256`; unit-scope hashes are computed exactly as before, so existing hashes stay valid.
+Re-annotation (ED-AL) model calls follow the same setting. Non-document units are always sent as unit text.
+
 ## Interaction types (recorded, never inferred)
 `accept` (single Accept), `override` (single Change), `bulk_accept` (Accept All). `H2 = A` does **not** mean Accept All, and `active_ms = 0` does not mean bulk acceptance;
 interaction type is stored at decision time. **Historical records are never assigned an interaction type retroactively.**
@@ -38,14 +46,14 @@ The independent Python implementation `scripts/reconstruct_provenance.py` recomp
 | `before_first_ai_exposure` | H1 was saved before this participant's first recorded AI exposure |
 | `no_ai_exposure_recorded` | the participant has no AI exposure (e.g. never opened Phase 2) |
 | `after_first_ai_exposure` | H1 was written/changed after the participant had seen AI output |
-| `unverified_legacy` | the project predates provenance tracking (`projects.provenance_schema IS NULL`): independence cannot be verified |
+| `unverified_legacy` | the project predates provenance tracking (`projects.provenance_schema IS NULL`) and the unit has a legacy LLM record: independence cannot be verified |
 
 The guarantee is **session-wide**, not only per unit: after a participant's first AI exposure, their H1 labels are frozen by a database trigger.
 `h1_before_phase2_open` additionally states whether H1 preceded the moment the owner opened Phase 2.
 
 ## Legacy projects and historical workshop records
-Migrations 0015/0016 only **add** tables, triggers and one nullable column. They do not rewrite existing rows.
-Existing data (including the historical Hong Kong and Beijing workshop records) is untouched; `scripts/migration-safety.mjs` applies the migrations to a fixture of the real v1.0 schema and checks row hashes before/after (92 checks).
+Migrations 0015–0017 only **add** tables, triggers, an index and nullable columns. They do not rewrite existing rows.
+Existing data (including the historical Hong Kong and Beijing workshop records) is untouched; `scripts/migration-safety.mjs` applies the migrations to a fixture of the real v1.0 schema and checks row hashes before/after (93 checks), including that legacy units are not turned into document units.
 Legacy projects export with `legacy_project = true` and `h1_independence = unverified_legacy`; `table=legacy` exports the pre-existing LLM labels separately and labels them as legacy.
 
 ## Deletion lifecycle
