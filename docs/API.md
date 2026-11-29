@@ -5,7 +5,7 @@ The authoritative list is the router code; `npm run check:contract` verifies tha
 
 | Area | Routes (prefix `/api/projects/:id` unless noted) |
 |---|---|
-| Health/auth | `GET /api/health`, `POST /api/auth/login` `{ email, password, name? }` (an account without a password gets this one, ≥ 10 characters; otherwise it must match — `invalid_credentials` 401, `password_too_short` 400, `too_many_attempts` 429), `GET /api/auth/me`, `POST /api/auth/logout` |
+| Health/auth | `GET /api/health` → `{ status, time, commit }` (`commit` = deployed Git SHA or `null`), `POST /api/auth/login` `{ email, password, name? }` (an account without a password gets this one, ≥ 10 characters; otherwise it must match — `invalid_credentials` 401, `password_too_short` 400, `too_many_attempts` 429), `GET /api/auth/me`, `POST /api/auth/logout` |
 | Projects | `GET/POST /api/projects`, `GET/DELETE /api/projects/:id` (DELETE needs `?confirm=<id>`, plus `&erase_provenance=yes` when provenance exists) |
 | Data | `POST /datasets/upload`, `POST /datasets/:ds/preview`, `POST /datasets/:ds/configure`, `POST /datasets/:ds/process`, `GET /data-items`, `GET/POST /coding-scheme`, `POST /assignments/generate` |
 | Phase 1 | `GET /labeling/next` (returns `doc_id`, `unit_index` for document units), `POST /labeling/submit`, `POST /labeling/undo` |

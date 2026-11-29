@@ -23,6 +23,14 @@ describe("session cookie attributes", () => {
   });
 });
 
+describe("deployed version", () => {
+  it("/api/health reports the commit the Worker was deployed from", async () => {
+    const h = (await (await fetch(`${API}/api/health`)).json()) as any;
+    expect(h.status).toBe("ok");
+    expect(h.commit).toBe("integration-test-commit");
+  });
+});
+
 const signIn = (email: string, password?: string) =>
   fetch(`${API}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(password === undefined ? { email } : { email, password }) });
 
@@ -81,6 +89,23 @@ describe("account passwords", () => {
     // an account that never set a password has no valid session at all (e.g. sessions issued before passwords existed)
     const never = await createSessionCookieValue({ email: `never-${uniq()}@example.org` }, env);
     expect((await fetch(`${API}/api/auth/me`, { headers: { cookie: `mnotation_user=${never}` } })).status).toBe(401);
+  });
+});
+
+describe("cross-site request forgery", () => {
+  it("a write carrying the owner's cookie is refused from a foreign origin or as a form body, and accepted from the app's origin", async () => {
+    const owner = await new Client(`csrf-owner-${uniq()}@example.org`).login();
+    const pid = (await owner.post("/api/projects", { name: "csrf " + uniq(), data_type: "sentence", coding_scheme: [{ code: "A", description: "" }, { code: "B", description: "" }] })).json.project_id;
+    const intruder = { email: `csrf-intruder-${uniq()}@example.org`, role: "admin" };
+    const send = (headers: Record<string, string>) => fetch(`${API}/api/projects/${pid}/members`, { method: "POST", headers: { cookie: owner.cookie, ...headers }, body: JSON.stringify(intruder) });
+    expect((await send({ "content-type": "application/json", origin: "https://attacker.example" })).status).toBe(403);
+    expect((await send({ "content-type": "text/plain;charset=UTF-8", origin: "https://attacker.example" })).status).toBe(415);
+    expect((await send({ "content-type": "text/plain" })).status).toBe(415);
+    expect((await send({ "content-type": "application/x-www-form-urlencoded" })).status).toBe(415);
+    expect((await fetch(`${API}/api/projects/${pid}/assignments/generate`, { method: "POST", headers: { cookie: owner.cookie, origin: "null" } })).status).toBe(403);
+    expect((await owner.get(`/api/projects/${pid}/members`)).json.members.map((m: any) => m.email)).not.toContain(intruder.email);
+    expect((await send({ "content-type": "application/json", origin: "http://localhost:5173" })).status).toBe(200);
+    expect((await owner.get(`/api/projects/${pid}/members`)).json.members.map((m: any) => m.email)).toContain(intruder.email);
   });
 });
 

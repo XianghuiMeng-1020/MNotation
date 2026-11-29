@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Miniflare } from "miniflare";
-import { createSessionCookieValue, hashPassword, parseSessionCookieValue, passwordIterations, verifyAccessJwt, verifyPassword } from "../auth";
+import { createSessionCookieValue, crossSiteRefusal, hashPassword, parseSessionCookieValue, passwordIterations, verifyAccessJwt, verifyPassword } from "../auth";
 import { __test_helpers } from "../index";
 
 describe("auth cookie signature", () => {
@@ -147,5 +147,30 @@ describe("miniflare availability", () => {
     const res = await mf.dispatchFetch("http://localhost/");
     expect(await res.text()).toBe("ok");
     await mf.dispose();
+  });
+});
+
+describe("cross-site request guard", () => {
+  const allowed = new Set(["https://mnotation.pages.dev"]);
+  const req = (o: Partial<Parameters<typeof crossSiteRefusal>[0]>) => crossSiteRefusal({ method: "POST", url: "https://mnotation-api.example.workers.dev/api/projects/p/members", contentType: "application/json", ...o }, allowed);
+  it("lets reads, allowed origins, the API's own host and non-browser clients through", () => {
+    expect(req({ method: "GET", origin: "https://attacker.example" })).toBeNull();
+    expect(req({ origin: "https://mnotation.pages.dev" })).toBeNull();
+    expect(req({ origin: "https://mnotation-api.example.workers.dev" })).toBeNull();
+    expect(req({ url: "http://127.0.0.1:8787/api/x", origin: "http://127.0.0.1:5173", host: "127.0.0.1:5173" })).toBeNull();
+    expect(req({ origin: undefined })).toBeNull();
+    expect(req({ contentType: undefined, origin: undefined })).toBeNull();
+  });
+  it("refuses writes from foreign or opaque origins", () => {
+    expect(req({ origin: "https://attacker.example" })).toEqual({ status: 403, error: "forbidden_origin" });
+    expect(req({ method: "DELETE", origin: "https://mnotation.pages.dev.attacker.example" })?.status).toBe(403);
+    expect(req({ origin: "null" })?.status).toBe(403);
+    expect(req({ contentType: undefined, origin: "https://attacker.example" })?.status).toBe(403);
+  });
+  it("refuses body types a cross-site form can send, even without Origin", () => {
+    for (const t of ["text/plain", "text/plain;charset=UTF-8", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x"]) {
+      expect(req({ contentType: t, origin: undefined })).toEqual({ status: 415, error: "unsupported_content_type" });
+      expect(req({ contentType: t, origin: "https://mnotation.pages.dev" })?.status).toBe(415);
+    }
   });
 });

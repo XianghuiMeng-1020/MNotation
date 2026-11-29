@@ -32,6 +32,7 @@ const dev = spawn("npx", [
   "--var", `ALLOWED_ORIGINS:http://localhost:5173`,
   "--var", `CUSTOM_LLM_BASE_URL:http://localhost:${stubPort}/v1`,
   "--var", "CUSTOM_LLM_API_KEY:stub-key-not-secret",
+  "--var", "GIT_SHA:integration-test-commit",
   ...(process.env.IT_VARS ? process.env.IT_VARS.split(" ").flatMap((v) => ["--var", v]) : [])
 ], { stdio: ["ignore", "pipe", "pipe"], detached: true });
 let log = "";

@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import type { Env } from "./types";
-import { requireAuth, getUser, createSessionCookieValue, hashPassword, verifyPassword, passwordIterations, PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH } from "./auth";
+import { requireAuth, getUser, crossSiteRefusal, createSessionCookieValue, hashPassword, verifyPassword, passwordIterations, PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH } from "./auth";
 import { json, nowIso, parseJsonSafe, uid } from "./utils";
 import { createProject, getActiveScheme, assertProjectMember } from "./db";
 import { chunkData } from "./chunker";
@@ -96,6 +96,12 @@ app.use("*", cors({
   allowHeaders: ["Content-Type", "Authorization", "X-User-Email"],
   allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
 }));
+
+app.use("*", async (c, next) => {
+  const refusal = crossSiteRefusal({ method: c.req.method, url: c.req.url, origin: c.req.header("origin"), host: c.req.header("host"), contentType: c.req.header("content-type") }, getAllowedOrigins(c.env));
+  if (refusal) return json(c, { error: refusal.error, message: refusal.status === 415 ? "Send the request body as JSON (Content-Type: application/json)." : "Requests from this site are not accepted." }, refusal.status);
+  await next();
+});
 
 app.onError((err, c) => {
   console.error("API error:", err);
@@ -198,7 +204,7 @@ async function getCustomPromptCount(env: Env, projectId: string, itemId: string)
   return Number(row?.run_count ?? 0);
 }
 
-app.get("/api/health", (c) => json(c, { status: "ok", time: nowIso() }));
+app.get("/api/health", (c) => json(c, { status: "ok", time: nowIso(), commit: c.env.GIT_SHA ?? null }));
 
 /** Cookie scope attributes. Over https (production: the web app and API live on different origins) the cookie must be
  *  `SameSite=None; Secure`. Over plain http (local development / reviewer quick-start) browsers such as Safari/WebKit

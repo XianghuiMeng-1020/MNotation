@@ -213,6 +213,28 @@ export const requireAuth: MiddlewareHandler<{ Bindings: Env }> = async (c, next)
   await next();
 };
 
+/**
+ * Cross-site request forgery guard for state-changing requests. Over https the session cookie is `SameSite=None`, so a
+ * foreign page could otherwise make the browser send it with a form post or a `no-cors` fetch. Browsers always send
+ * `Origin` on such requests; a request is refused when that origin is neither allowed nor the API's own host, and when its
+ * body type is one a form can produce (the API only reads JSON, which needs a CORS preflight cross-site).
+ * Returns null when the request may proceed.
+ */
+export function crossSiteRefusal(
+  req: { method: string; url: string; origin?: string | null; host?: string | null; contentType?: string | null },
+  allowedOrigins: Set<string>
+): { status: 403 | 415; error: string } | null {
+  if (["GET", "HEAD", "OPTIONS"].includes(req.method.toUpperCase())) return null;
+  const type = (req.contentType ?? "").split(";")[0].trim().toLowerCase();
+  if (["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"].includes(type)) return { status: 415, error: "unsupported_content_type" };
+  if (!req.origin) return null;
+  if (allowedOrigins.has(req.origin)) return null;
+  let originHost = "";
+  try { originHost = new URL(req.origin).host; } catch { /* "null" or malformed */ }
+  if (originHost && (originHost === new URL(req.url).host || originHost === req.host)) return null;
+  return { status: 403, error: "forbidden_origin" };
+}
+
 export function getUser(c: Context): UserIdentity {
   return (c as any).get("user");
 }

@@ -20,6 +20,8 @@ export interface Env {
   AUTH_COOKIE_SECRET?: string;
   /** PBKDF2 iterations for new account passwords (10 000–100 000, default 100 000); lower only if the plan's CPU limit requires it. */
   PASSWORD_HASH_ITERATIONS?: string;
+  /** commit the deployed Worker was built from (set by the deploy workflow) */
+  GIT_SHA?: string;
   ALLOW_HEADER_AUTH?: string;
   ALLOWED_ORIGINS?: string;
   IRR_AUTO_CHECK_INTERVAL?: string;
