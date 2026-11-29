@@ -57,6 +57,9 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts && npm rebuild esbuild workerd
       - run: npx playwright install --with-deps chromium firefox webkit
+      - name: Diagnostic - ED-AL flow on the browsers that failed earlier
+        run: E2E_ALL=1 npx playwright test --project=firefox --project=mobile-chrome -g "ED-AL" --retries=0 --reporter=list
+        continue-on-error: true
       - name: Browser tests (chromium, firefox, webkit; desktop and mobile viewports)
         run: E2E_ALL=1 npx playwright test
       - uses: actions/upload-artifact@v4

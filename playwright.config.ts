@@ -23,6 +23,7 @@ const projects = [
 export default defineConfig({
   testDir: "./tests/e2e",
   timeout: 120_000,
+  globalTimeout: process.env.CI ? 30 * 60_000 : undefined,
   expect: { timeout: 15_000 },
   fullyParallel: false,
   workers: 1,
@@ -35,6 +36,6 @@ export default defineConfig({
         { command: "node scripts/e2e-api.mjs", url: "http://127.0.0.1:8787/api/health", reuseExistingServer: false, timeout: 180_000, stdout: "ignore" as const, stderr: "ignore" as const, gracefulShutdown: { signal: "SIGKILL" as const, timeout: 3_000 } },
         { command: "npm run build --prefix apps/web && cd apps/web && npx vite preview --host 127.0.0.1 --port 4173 --strictPort", url: "http://127.0.0.1:4173", reuseExistingServer: false, timeout: 180_000, stdout: "ignore" as const, stderr: "ignore" as const, gracefulShutdown: { signal: "SIGKILL" as const, timeout: 3_000 } }
       ],
-  use: { baseURL: process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:4173", trace: "retain-on-failure", screenshot: "only-on-failure" },
+  use: { baseURL: process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:4173", actionTimeout: 20_000, navigationTimeout: 30_000, trace: "retain-on-failure", screenshot: "only-on-failure" },
   projects
 });
