@@ -112,35 +112,35 @@ export function DataItemsListPage() {
 
       <div style={{ marginBottom: 12, padding: 12, background: "var(--surface-raised)", borderRadius: 12, border: "1px solid var(--color-border)" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
-          <span style={{ fontSize: 13, fontWeight: 600 }}>组合逻辑</span>
+          <span style={{ fontSize: 13, fontWeight: 600 }}>Combine</span>
           <select className="input" value={combine} onChange={(e) => setCombine(e.target.value as "AND" | "OR")} style={{ width: 100 }}>
-            <option value="AND">全部满足 (AND)</option>
-            <option value="OR">任一满足 (OR)</option>
+            <option value="AND">All conditions (AND)</option>
+            <option value="OR">Any condition (OR)</option>
           </select>
           <button type="button" className="btn sm" onClick={addCond}>
-            + 条件
+            + Condition
           </button>
         </div>
         {conds.map((c, i) => (
           <div key={i} style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 8, flexWrap: "wrap" }}>
             <select className="input" value={c.field} onChange={(e) => setConds((prev) => prev.map((x, j) => (j === i ? { ...x, field: e.target.value as Cond["field"] } : x)))} style={{ width: 90 }}>
-              <option value="text">正文</option>
+              <option value="text">Text</option>
               <option value="id">item_id</option>
             </select>
             <select className="input" value={c.op} onChange={(e) => setConds((prev) => prev.map((x, j) => (j === i ? { ...x, op: e.target.value as Cond["op"] } : x)))} style={{ width: 100 }}>
-              <option value="contains">包含</option>
-              <option value="equals">等于</option>
+              <option value="contains">contains</option>
+              <option value="equals">equals</option>
             </select>
             <input
               className="input"
-              placeholder="关键词…"
+              placeholder="Keyword…"
               value={c.value}
               onChange={(e) => setConds((prev) => prev.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))}
               style={{ flex: 1, minWidth: 120 }}
             />
             {conds.length > 1 && (
               <button type="button" className="btn sm" onClick={() => removeCond(i)}>
-                删除
+                Remove
               </button>
             )}
           </div>

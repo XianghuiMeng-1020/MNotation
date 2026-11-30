@@ -5,6 +5,12 @@
  */
 
 const API = process.env.API_BASE ?? "http://localhost:8787";
+// accounts need a password (set by their first sign-in); keep it out of the repository
+const PASSWORD = process.env.E2E_PASSWORD;
+if (!PASSWORD || PASSWORD.length < 10) {
+  console.error("Set E2E_PASSWORD (at least 10 characters) for the synthetic test accounts.");
+  process.exit(2);
+}
 
 const LABELS = ["CODE", "EXPLANATION", "EVALUATION", "RESPONSIBILITY", "APPLICATION", "IMPLICATION"];
 
@@ -66,7 +72,7 @@ function assert(label, condition, detail = "") {
 }
 
 async function login(user) {
-  const r = await req("/api/auth/login", { method: "POST", body: JSON.stringify(user) });
+  const r = await req("/api/auth/login", { method: "POST", body: JSON.stringify({ ...user, password: PASSWORD }) });
   assert(`Login ${user.name}`, r.status === 200, `status=${r.status} body=${JSON.stringify(r.json)}`);
   return r.cookie;
 }

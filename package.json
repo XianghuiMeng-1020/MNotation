@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "private": true,
   "workspaces": [
-    "apps/web"
+    "apps/web",
+    "workers/api"
   ],
   "scripts": {
     "dev:web": "npm --prefix apps/web run dev",
@@ -17,7 +18,17 @@
     "test:e2e": "node scripts/e2e_full_test.mjs",
     "test:playwright": "playwright test",
     "test:percy": "percy exec -- playwright test tests/e2e/smoke.spec.ts",
-    "test:api": "vitest run --config workers/api/vitest.config.ts"
+    "test:api": "vitest run --config workers/api/vitest.config.ts",
+    "test:integration": "node scripts/run-integration.mjs",
+    "test:browser": "playwright test",
+    "test:browser:all": "E2E_ALL=1 playwright test",
+    "test:migration": "node scripts/migration-safety.mjs",
+    "test:provenance-py": "python3 scripts/reconstruct_provenance.py --selftest",
+    "demo:full-context": "node scripts/full-context-demo.mjs --out-dir full-context-demo-output",
+    "check:contract": "node scripts/check-api-contract.mjs",
+    "typecheck": "npx tsc -p workers/api/tsconfig.json --noEmit && cd apps/web && npx tsc -b",
+    "test:unit": "npm run test:api && npm run test:web",
+    "setup:ci": "npm ci --ignore-scripts && npm rebuild esbuild workerd"
   },
   "devDependencies": {
     "@percy/cli": "^1.31.11",

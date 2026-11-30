@@ -251,9 +251,9 @@ export function VisualizationPage() {
 
           {confPoints.length > 0 && (
             <div className="card" style={{ marginBottom: "1.25rem" }}>
-              <h3 style={{ margin: "0 0 0.5rem", fontSize: "1rem" }}>LLM 置信度热力图</h3>
+              <h3 style={{ margin: "0 0 0.5rem", fontSize: "1rem" }}>Model self-reported confidence</h3>
               <p style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginBottom: "0.75rem" }}>
-                每个色块对应一条 LLM 标注；绿色表示置信度高，红色表示置信度低（更需人工复核）。
+                One cell per AI proposal for which the model reported a confidence (green high, red low). This is the model's own estimate, not a calibrated probability; proposals without one are not shown.
               </p>
               <div
                 style={{
@@ -285,9 +285,9 @@ export function VisualizationPage() {
               <table style={{ width: "100%", fontSize: "0.78rem", borderCollapse: "collapse", border: "1px solid var(--border)", borderRadius: 8 }}>
                 <thead>
                   <tr style={{ background: "var(--surface-raised)", color: "var(--text-muted)" }}>
-                    <th style={{ padding: "0.45rem 0.6rem", textAlign: "left" }}>条目</th>
-                    <th style={{ padding: "0.45rem 0.6rem", textAlign: "left" }}>标签</th>
-                    <th style={{ padding: "0.45rem 0.6rem", textAlign: "right" }}>置信度</th>
+                    <th style={{ padding: "0.45rem 0.6rem", textAlign: "left" }}>Unit</th>
+                    <th style={{ padding: "0.45rem 0.6rem", textAlign: "left" }}>Label</th>
+                    <th style={{ padding: "0.45rem 0.6rem", textAlign: "right" }}>Confidence</th>
                   </tr>
                 </thead>
                 <tbody>

@@ -27,6 +27,8 @@ jobs:
         run: CI=1 npx wrangler d1 migrations apply mnotation_db --local
       - name: Run web tests
         run: npm run test:web
+      - name: Check Pages deploy layout
+        run: node scripts/check-pages-deploy.mjs
 
   deploy-api:
     if: github.event_name == 'push'
@@ -40,14 +42,23 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
+      # The Worker needs the current schema; migrations are applied by a person after a backup (docs/BACKUP_RECOVERY.md), never here.
+      - name: Refuse to deploy while production D1 migrations are pending
+        run: |
+          out=$(npx wrangler d1 migrations list mnotation_db --remote 2>&1) || { echo "$out"; exit 1; }
+          echo "$out"
+          echo "$out" | grep -q "No migrations to apply" || { echo "::error::Production D1 has unapplied migrations. Back up, apply them (npm run d1:migrate:remote), then re-run this workflow."; exit 1; }
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       - name: Deploy Worker
-        run: npx wrangler deploy
+        run: npx wrangler deploy --var GIT_SHA:${{ github.sha }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
 
   deploy-web:
     if: github.event_name == 'push'
-    needs: check
+    # the web app's sign-in form needs the matching Worker; never publish it ahead of (or without) the API
+    needs: [check, deploy-api]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -59,7 +70,13 @@ jobs:
         run: npm ci
       - name: Build frontend
         run: npm run build:web
+      # Wrangler 4.80 compiles Pages Functions from ./functions in the working directory.
+      # Deploying apps/web/dist from the repository root publishes the site without the /api proxy.
+      # APP_ENV, V2_API_ORIGIN and V1_API_ORIGIN are Pages project settings, not files in dist. If they are
+      # missing or inconsistent the proxy returns 503 or 410 and does not call a backend. Set them separately
+      # for the production project and the staging project before this job runs.
       - name: Deploy Pages
-        run: npx wrangler pages deploy apps/web/dist --project-name=mnotation --branch=main
+        working-directory: apps/web
+        run: npx --prefix .. wrangler pages deploy dist --project-name=mnotation --branch=main --commit-hash=${{ github.sha }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

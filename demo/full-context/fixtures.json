@@ -1,0 +1,51 @@
+{
+  "_note": "SYNTHETIC FIXTURES. Every h1/h2 label below was written by the developers to exercise the software for two fictitious 'fixture coders'. None is an observed human decision. h1[i] / h2[i] belong to fixture coder i+1. h2 = a code (accepted if it equals the demo provider's suggestion, otherwise a label change) or BULK (included in Accept All). AI suggestions come from the deterministic demo provider, not from a model.",
+  "codebook": [
+    {"code": "POSITIVE", "description": "Expresses a favourable experience or evaluation."},
+    {"code": "NEGATIVE", "description": "Expresses an unfavourable experience or evaluation."},
+    {"code": "MIXED", "description": "Contains both favourable and unfavourable evaluation."},
+    {"code": "NEUTRAL", "description": "Descriptive statement without clear evaluation."}
+  ],
+  "cases": [
+    {
+      "name": "essay", "file": "essay_full_context_example.txt", "format": "txt", "mode": "essay_sentences", "expected_context_scope": "document",
+      "units": [
+        {"starts_with": "Remote learning changed how I study.", "h1": ["NEUTRAL", "NEUTRAL"], "h2": ["NEUTRAL", "BULK"]},
+        {"starts_with": "In the first weeks I felt lost", "h1": ["NEGATIVE", "NEGATIVE"], "h2": ["NEGATIVE", "BULK"]},
+        {"starts_with": "I kept missing the live sessions", "h1": ["NEGATIVE", "NEGATIVE"], "h2": ["NEGATIVE", "BULK"]},
+        {"starts_with": "Gradually I built a schedule.", "h1": ["NEUTRAL", "POSITIVE"], "h2": ["POSITIVE", "BULK"], "_why": "read with the previous paragraph it marks an improvement"},
+        {"starts_with": "I watched recordings in the morning", "h1": ["NEUTRAL", "NEUTRAL"], "h2": ["NEUTRAL", "BULK"]},
+        {"starts_with": "When I got stuck, I posted", "h1": ["POSITIVE", "POSITIVE"], "h2": ["POSITIVE", "BULK"]},
+        {"starts_with": "That made the course feel less lonely", "h1": ["POSITIVE", "MIXED"], "h2": ["POSITIVE", "POSITIVE"], "_why": "'That' only makes sense with the previous sentence (classmates replied quickly)"},
+        {"starts_with": "The assessments were a mixed experience.", "h1": ["MIXED", "MIXED"], "h2": ["MIXED", "MIXED"]},
+        {"starts_with": "The weekly quizzes pushed me", "h1": ["MIXED", "NEGATIVE"], "h2": ["MIXED", "MIXED"]},
+        {"starts_with": "I would have liked a short oral discussion", "h1": ["NEGATIVE", "NEUTRAL"], "h2": ["NEGATIVE", "NEGATIVE"], "_why": "a wish that is a criticism of the grading described before it"},
+        {"starts_with": "Overall, I think online courses can work", "h1": ["MIXED", "POSITIVE"], "h2": ["MIXED", "MIXED"]},
+        {"starts_with": "Without that contact, flexibility turns", "h1": ["NEGATIVE", "NEGATIVE"], "h2": ["NEGATIVE", "NEGATIVE"]}
+      ]
+    },
+    {
+      "name": "dialogue", "file": "dialogue_example.csv", "format": "csv", "mode": "dialogue_turns", "expected_context_scope": "unit",
+      "codebook": [
+        {"code": "PROBE", "description": "Tutor question that asks the student to think or explain."},
+        {"code": "ANSWER", "description": "Student contribution that answers or attempts the task."},
+        {"code": "FEEDBACK", "description": "Tutor evaluation or confirmation of the student's work."},
+        {"code": "UNCERTAINTY", "description": "Student expresses doubt, confusion or worry."}
+      ],
+      "units": [
+        {"starts_with": "What part of the problem did you try first?", "h1": ["PROBE", "PROBE"], "h2": ["PROBE", "BULK"]},
+        {"starts_with": "I started by drawing the triangle", "h1": ["UNCERTAINTY", "ANSWER"], "h2": ["UNCERTAINTY", "BULK"]},
+        {"starts_with": "Okay. What do you already know", "h1": ["PROBE", "PROBE"], "h2": ["PROBE", "BULK"]},
+        {"starts_with": "They add up to 180, I think.", "h1": ["ANSWER", "UNCERTAINTY"], "h2": ["ANSWER", "BULK"]},
+        {"starts_with": "Right. So how could you use that here?", "h1": ["PROBE", "FEEDBACK"], "h2": ["PROBE", "PROBE"]},
+        {"starts_with": "Oh, I can subtract the two angles", "h1": ["ANSWER", "ANSWER"], "h2": ["ANSWER", "BULK"]},
+        {"starts_with": "Good. Can you explain why that works?", "h1": ["PROBE", "FEEDBACK"], "h2": ["PROBE", "PROBE"]},
+        {"starts_with": "Um... because the total has to be 180?", "h1": ["UNCERTAINTY", "UNCERTAINTY"], "h2": ["UNCERTAINTY", "UNCERTAINTY"]},
+        {"starts_with": "很好。你能再检查一次计算吗？", "h1": ["FEEDBACK", "PROBE"], "h2": ["FEEDBACK", "FEEDBACK"]},
+        {"starts_with": "我再算一遍，结果还是 65。", "h1": ["ANSWER", "ANSWER"], "h2": ["ANSWER", "BULK"]},
+        {"starts_with": "Great, you have checked it twice.", "h1": ["FEEDBACK", "FEEDBACK"], "h2": ["FEEDBACK", "BULK"]},
+        {"starts_with": "Yes, but I'm worried I'll get confused again.", "h1": ["UNCERTAINTY", "UNCERTAINTY"], "h2": ["UNCERTAINTY", "UNCERTAINTY"]}
+      ]
+    }
+  ]
+}

@@ -109,7 +109,7 @@ export function CodingSchemeEditor({ value, onChange, readonly = false }: Props)
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1rem" }}>
         <h3 style={{ margin: 0 }}>{t("settings.scheme")}</h3>
         {!readonly && (
-          <button className="btn primary sm" onClick={startAdd}>{t("scheme.addCode")}</button>
+          <button className="btn primary sm" data-testid="scheme-add" onClick={startAdd}>{t("scheme.addCode")}</button>
         )}
       </div>
 
@@ -133,7 +133,7 @@ export function CodingSchemeEditor({ value, onChange, readonly = false }: Props)
             textAlign: "center"
           }}
         >
-          拖到此处可设为根编码（清除父级）
+          {t("scheme.dropRoot")}
         </div>
       )}
 
@@ -145,6 +145,7 @@ export function CodingSchemeEditor({ value, onChange, readonly = false }: Props)
               <label style={{ fontSize: "0.8rem", fontWeight: 500, display: "block", marginBottom: "0.25rem" }}>{t("scheme.code")} *</label>
               <input
                 className="input"
+                data-testid="scheme-code"
                 placeholder={t("scheme.codePlaceholder")}
                 value={draft.code}
                 onChange={(e) => setDraft((d) => ({ ...d, code: e.target.value }))}
@@ -165,6 +166,7 @@ export function CodingSchemeEditor({ value, onChange, readonly = false }: Props)
             <label style={{ fontSize: "0.8rem", fontWeight: 500, display: "block", marginBottom: "0.25rem" }}>{t("scheme.codeDescription")}</label>
             <textarea
               className="input"
+              data-testid="scheme-desc"
               placeholder={t("scheme.descPlaceholder")}
               value={draft.description}
               onChange={(e) => setDraft((d) => ({ ...d, description: e.target.value }))}
@@ -192,7 +194,7 @@ export function CodingSchemeEditor({ value, onChange, readonly = false }: Props)
             </div>
           </div>
           <div style={{ display: "flex", gap: "0.5rem" }}>
-            <button className="btn primary sm" onClick={commitEdit} disabled={!draft.code.trim()}>{t("common.save")}</button>
+            <button className="btn primary sm" data-testid="scheme-save" onClick={commitEdit} disabled={!draft.code.trim()}>{t("common.save")}</button>
             <button className="btn sm" onClick={() => setEditing(null)}>{t("common.cancel")}</button>
           </div>
         </div>
@@ -253,14 +255,14 @@ export function CodingSchemeEditor({ value, onChange, readonly = false }: Props)
                 )}
                 {!readonly && (
                   <p style={{ margin: "0.35rem 0 0", fontSize: "0.68rem", color: "var(--text-muted)" }}>
-                    拖拽到另一行：设为子编码；Shift+拖放：同层级排序
+                    {t("scheme.dragHint")}
                   </p>
                 )}
               </div>
               {!readonly && (
                 <div style={{ display: "flex", gap: "0.4rem" }}>
-                  <button aria-label={t("common.save")} className="btn sm" onClick={() => startEdit(i)} style={{ padding: "0.2rem 0.5rem" }}>✎</button>
-                  <button aria-label={t("projects.delete")} className="btn sm" onClick={() => remove(i)} style={{ padding: "0.2rem 0.5rem", color: "#ef4444" }}>✕</button>
+                  <button aria-label={`${t("scheme.editCode")} ${code.code}`} className="btn sm" onClick={() => startEdit(i)} style={{ padding: "0.2rem 0.5rem" }}>✎</button>
+                  <button aria-label={`${t("scheme.removeCode")} ${code.code}`} className="btn sm" onClick={() => remove(i)} style={{ padding: "0.2rem 0.5rem", color: "#ef4444" }}>✕</button>
                 </div>
               )}
             </div>

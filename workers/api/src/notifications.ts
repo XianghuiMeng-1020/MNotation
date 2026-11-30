@@ -27,9 +27,9 @@ export async function notifySpecificUsers(env: Env, projectId: string, userIds: 
   ));
 }
 
-export async function maybeNotifyLowIrr(env: Env, projectId: string, value: number) {
+export async function maybeNotifyLowIrr(env: Env, projectId: string, value: number | null) {
   const threshold = Number(env.IRR_LOW_THRESHOLD ?? "0.3");
-  if (value >= threshold || value <= 0) return;
+  if (value == null || value >= threshold || value <= 0) return;
   await notifyAllMembers(
     env,
     projectId,

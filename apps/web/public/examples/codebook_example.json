@@ -1,0 +1,6 @@
+[
+  {"code": "POSITIVE", "description": "Expresses a favourable experience or evaluation."},
+  {"code": "NEGATIVE", "description": "Expresses an unfavourable experience or evaluation."},
+  {"code": "MIXED", "description": "Contains both favourable and unfavourable evaluation."},
+  {"code": "NEUTRAL", "description": "Descriptive statement without clear evaluation."}
+]

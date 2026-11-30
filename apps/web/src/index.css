@@ -157,11 +157,12 @@ body {
 .progress-ring {
   flex-shrink: 0;
   position: relative;
-  width: 48px;
-  height: 48px;
+  width: 44px;
+  height: 44px;
+  display: block;
 }
 
-.progress-ring svg { transform: rotate(-90deg); }
+.progress-ring svg { display: block; transform: rotate(-90deg); }
 
 .progress-ring .ring-bg {
   fill: none;
@@ -182,13 +183,24 @@ body {
   position: absolute;
   inset: 0;
   display: flex;
+  flex-direction: row;
   align-items: center;
   justify-content: center;
+  gap: 0;
   font-size: 11px;
   font-weight: 800;
+  line-height: 1;
   color: var(--color-primary);
-  transform: none;
+  text-align: center;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
 }
+
+.progress-ring .ring-text > span { line-height: 1; display: inline-block; }
+.progress-ring .ring-text .ring-text-done  { font-size: 11px; }
+.progress-ring .ring-text .ring-text-sep   { font-size: 11px; opacity: 0.55; margin: 0 1px; }
+.progress-ring .ring-text .ring-text-total { font-size: 11px; opacity: 0.75; }
 
 .progress-info { flex: 1; }
 .progress-title { font-size: 14px; font-weight: 700; color: var(--color-text); }
@@ -319,7 +331,6 @@ body {
 .label-btn:hover {
   border-color: var(--color-primary);
   box-shadow: 0 0 0 3px var(--color-primary-glow);
-  transform: translateY(-1px);
 }
 
 .label-btn:active { transform: scale(0.97); }
@@ -354,10 +365,10 @@ body {
   position: relative;
 }
 
+/* Buttons do not move on hover: a lifted button can slide out from under a cursor resting near its edge and jitter. */
 .btn:hover {
   background: var(--color-surface-hover);
   border-color: var(--color-primary);
-  transform: translateY(-1px);
   box-shadow: var(--shadow-sm);
 }
 .btn:active { transform: scale(0.97); }
@@ -374,7 +385,6 @@ body {
 .btn.primary:hover {
   background: var(--grad-primary-hover);
   box-shadow: 0 6px 24px rgba(99,102,241,0.4);
-  transform: translateY(-2px);
 }
 .btn.primary:active { transform: scale(0.97); box-shadow: 0 2px 8px rgba(99,102,241,0.3); }
 .btn.primary:disabled { opacity: 0.4; transform: none; }
@@ -1955,3 +1965,100 @@ html[data-theme="dark"] body {
   box-shadow: var(--shadow-lg);
   padding: 16px;
 }
+
+/* ── Phase 2 review / admin / re-annotation ─────────────────────────────── */
+.muted { color: var(--color-text-muted); font-size: 13px; }
+.notice-box { background: var(--color-primary-light); border: 1px solid var(--color-border-solid); border-radius: 10px; padding: 10px 14px; margin: 10px 0; font-size: 14px; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 12px 0; }
+.unit-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.unit-card { display: flex; flex-direction: column; gap: 10px; }
+.unit-card.decided { opacity: 0.85; }
+.unit-text { font-size: 15px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.unit-meta, .proposal, .decision { display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+.proposal { border-left: 3px solid var(--color-primary); padding-left: 12px; }
+.decision { border-left: 3px solid var(--color-success); padding-left: 12px; }
+.chip-ai { background: var(--color-primary-light); color: var(--color-primary-dark); }
+.chip-demo { background: var(--color-warn-bg); color: #92400e; border: 1px solid var(--color-warn); }
+/* A sticky box taller than the screen keeps its bottom (the confirm buttons) off screen, so the dialog is capped at the
+   screen height and only its item list scrolls. It does not slide in: a moving confirm button can be mis-tapped. */
+.dialog {
+  position: sticky; top: 8px; z-index: 20; border: 2px solid var(--color-primary);
+  max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); overflow-y: auto;
+  display: flex; flex-direction: column; animation: none;
+}
+.dialog > * { flex-shrink: 0; }
+.dialog > .bulk-list { flex-shrink: 1; min-height: 72px; }
+.check { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
+.inline { display: inline-flex; gap: 8px; align-items: center; }
+.grid-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 12px 0; }
+.field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.stat-row { display: flex; flex-wrap: wrap; gap: 24px; }
+.stat { font-size: 26px; font-weight: 700; }
+.export-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+.export-row > span { min-width: 220px; }
+.btn-group { display: flex; flex-wrap: wrap; gap: 8px; }
+.signed-in-as { max-width: min(40vw, 320px); }
+.data-dictionary-table { border-collapse: collapse; width: 100%; }
+.data-dictionary-table th, .data-dictionary-table td { border: 1px solid var(--color-border-solid); padding: 4px 6px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.data-dictionary-table td:first-child { width: 30%; }
+html[data-theme="dark"] .segmented-btn.active { color: #c7d2fe; }
+@media (max-width: 640px) {
+  /* no room for the account next to the controls: it gets its own line */
+  .top-nav { flex-wrap: wrap; height: auto; min-height: 56px; row-gap: 4px; padding-top: 6px; padding-bottom: 6px; }
+  .top-nav .account-menu { order: 10; flex-basis: 100%; justify-content: space-between; margin-right: 0 !important; }
+  .top-nav .signed-in-as { max-width: none; flex: 1 1 auto; }
+  .toolbar, .btn-group { flex-direction: column; align-items: stretch; }
+  .btn-group .btn, .toolbar .btn { width: 100%; min-height: 44px; }
+  .export-row > span { min-width: 100%; }
+}
+
+/* full-document (essay) context */
+.doc-context { border: 1px solid var(--color-border-solid); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.doc-context-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; }
+.doc-context-head .btn { margin-left: auto; }
+.doc-context-body { max-height: 40vh; overflow-y: auto; font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
+.doc-context-body p { margin: 0 0 0.8em; }
+.doc-target { background: var(--color-primary-light); color: inherit; outline: 2px solid var(--color-primary); border-radius: 3px; padding: 0 2px; font-weight: 600; }
+.doc-context-note { font-size: 12px; }
+.bulk-list { max-height: 220px; overflow-y: auto; margin: 8px 0; padding-left: 1.4em; font-size: 13px; display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
+.text-danger { color: var(--color-danger, #c0392b); }
+
+/* ─── Aliases for names used by some pages ────────────────── */
+:root {
+  --border-color: var(--color-border-solid);
+  --color-bg-secondary: var(--color-surface-hover);
+  --text-primary: var(--color-text);
+  --danger: var(--color-error);
+  --color-danger: var(--color-error);
+  --color-warning: var(--color-warn);
+  --input-bg: rgba(248, 250, 252, 0.8);
+  --input-bg-focus: #ffffff;
+  --link: #4338ca;
+}
+input[type="text"], input[type="number"], input[type="password"], input[type="email"], input[type="search"], select, textarea { background: var(--input-bg); color: var(--color-text); }
+input:focus, select:focus, textarea:focus { background: var(--input-bg-focus); }
+button { color: inherit; }
+a { color: var(--link); }
+
+/* ─── Dark palette: surfaces that were light-only ─────────── */
+html[data-theme="dark"] {
+  --color-primary-light: rgba(99, 102, 241, 0.22);
+  --color-primary-dark: #c7d2fe;
+  --color-success-bg: rgba(16, 185, 129, 0.16);
+  --color-warn-bg: rgba(245, 158, 11, 0.16);
+  --color-error-bg: rgba(239, 68, 68, 0.16);
+  --color-surface-raised: rgba(51, 65, 85, 0.8);
+  --surface-raised: rgba(51, 65, 85, 0.8);
+  --grad-primary-light: linear-gradient(135deg, rgba(99,102,241,0.18), rgba(59,130,246,0.14));
+  --input-bg: rgba(15, 23, 42, 0.6);
+  --input-bg-focus: #0f172a;
+  --link: #a5b4fc;
+}
+html[data-theme="dark"] .top-nav .lang-switcher select { background: var(--input-bg); color: var(--color-text); }
+html[data-theme="dark"] .chip-demo { color: #fcd34d; }
+html[data-theme="dark"] .top-nav { background: rgba(15, 23, 42, 0.9); }
+html[data-theme="dark"] .progress-header { background: rgba(15, 23, 42, 0.85); }
+html[data-theme="dark"] .segmented,
+html[data-theme="dark"] .admin-nav,
+html[data-theme="dark"] .prompt-preview,
+html[data-theme="dark"] .welcome-step { background: var(--color-surface); }

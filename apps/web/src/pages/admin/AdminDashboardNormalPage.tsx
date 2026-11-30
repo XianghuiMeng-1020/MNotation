@@ -278,7 +278,9 @@ export function AdminDashboardNormalPage() {
       const nm = s.counts.find((c: any) => c.phase === "normal" && c.task === "manual") || { done: 0, total: 0 };
       const nl = s.counts.find((c: any) => c.phase === "normal" && c.task === "llm") || { done: 0, total: 0 };
       const am = s.counts.find((c: any) => c.phase === "active" && c.task === "manual") || { done: 0, total: 0 };
-      return `${s.user_id},${s.session_id},${nm.done},${nm.total},${nl.done},${nl.total},${am.done},${am.total}`;
+      // ids are participant-supplied: neutralise spreadsheet formulas and quote like the server-side exports
+      const cell = (v: unknown) => { let x = String(v ?? ""); if (/^[=+\-@\t\r]/.test(x)) x = "'" + x; return /[",\r\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
+      return [s.user_id, s.session_id, nm.done, nm.total, nl.done, nl.total, am.done, am.total].map(cell).join(",");
     }).join("\n");
     const blob = new Blob([header + rows], { type: "text/csv" });
     const url = URL.createObjectURL(blob);

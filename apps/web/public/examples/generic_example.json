@@ -1,0 +1,8 @@
+[
+  {"id": "r01", "text": "The clinic's opening hours made it easy to book an appointment after work.", "source": "survey"},
+  {"id": "r02", "text": "I waited forty minutes and nobody told me why.", "source": "survey"},
+  {"id": "r03", "text": "The nurse explained each step of the procedure clearly.", "source": "interview"},
+  {"id": "r04", "text": "Parking was expensive and far from the entrance.", "source": "survey"},
+  {"id": "r05", "text": "我觉得医生很耐心，但是等待时间太长了。", "source": "interview"},
+  {"id": "r06", "text": "The online portal lost my prescription request twice.", "source": "survey"}
+]

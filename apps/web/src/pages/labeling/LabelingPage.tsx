@@ -2,9 +2,9 @@ import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { DataItemDisplay } from "../../components/DataItemDisplay";
 import { LabelingCard } from "../../components/LabelingCard";
-import { LabelComparison } from "../../components/LabelComparison";
+import { DocumentContext } from "../../components/DocumentContext";
 import { ProgressRing } from "../../components/ProgressRing";
-import { api } from "../../lib/api";
+import { api, describeApiError } from "../../lib/api";
 import { useAttemptTracker } from "../../hooks/useAttemptTracker";
 import { useI18n } from "../../lib/i18n";
 
@@ -28,7 +28,7 @@ export function LabelingPage() {
   const [done, setDone] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [comparison, setComparison] = useState<any>(null);
+  const [schemeLoaded, setSchemeLoaded] = useState(false);
   const tracker = useAttemptTracker(item?.item_id ?? "none");
 
   const load = async () => {
@@ -44,26 +44,17 @@ export function LabelingPage() {
       setItem(nextItem);
       setProgress(nextRes.progress ?? { done: 0, total: 0 });
       const schemeCodes: string[] = (schemeRes?.labels ?? []).map((x: any) => x.code).slice(0, 12);
-      setLabels(schemeCodes.length > 0 ? schemeCodes : ["CODE_A", "CODE_B", "CODE_C", "UNKNOWN"]);
+      setLabels(schemeCodes);
+      setSchemeLoaded(true);
       if (!nextItem) setDone(true);
     } catch (e: any) {
-      setError(e?.message ?? t("common.error"));
+      setError(describeApiError(e, t("common.error")));
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => { load(); }, [projectId, phase, task]);
-
-  useEffect(() => {
-    if (!projectId || !item?.item_id) {
-      setComparison(null);
-      return;
-    }
-    api.getLabelComparison(projectId, item.item_id)
-      .then((r: any) => setComparison(r.comparison))
-      .catch(() => setComparison(null));
-  }, [projectId, item?.item_id]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -79,7 +70,7 @@ export function LabelingPage() {
   const submit = async (label: string) => {
     if (!projectId || !item || submitting) return;
     setSubmitting(true);
-    setLastItem(item);
+    setError("");
     const prevProgress = progress;
     const prevItem = item;
     setProgress((p) => ({ ...p, done: Math.min(p.total, p.done + 1) }));
@@ -91,9 +82,10 @@ export function LabelingPage() {
         phase,
         attempt: tracker.finalize(),
       });
+      setLastItem({ ...prevItem, my_label: label });
       await load();
     } catch (e: any) {
-      setError(e?.message ?? t("common.error"));
+      setError(describeApiError(e, t("common.error")));
       setItem(prevItem);
       setProgress(prevProgress);
     } finally {
@@ -123,10 +115,15 @@ export function LabelingPage() {
           <p style={{ color: "var(--color-text-muted)", marginTop: 8 }}>
             {t("labeling.progress")}: {progress.done}/{progress.total}
           </p>
+          {phase === "normal" && (
+            <Link to={`/projects/${projectId}/review`} className="btn primary full-width lg" style={{ marginTop: 20, textDecoration: "none" }} data-testid="done-to-phase2">
+              {t("p2.title")} →
+            </Link>
+          )}
           <Link
             to={`/projects/${projectId}/visualization`}
-            className="btn primary full-width lg"
-            style={{ marginTop: 20, textDecoration: "none" }}
+            className={`btn full-width lg${phase === "normal" ? "" : " primary"}`}
+            style={{ marginTop: phase === "normal" ? 10 : 20, textDecoration: "none" }}
           >
             {t("projects.visualization")} →
           </Link>
@@ -164,33 +161,41 @@ export function LabelingPage() {
         </div>
       </div>
 
-      {error && <div className="error-box">{error}</div>}
+      {error && (
+        <div className="error-box" data-testid="labeling-error">
+          {error}
+          {!item && !loading && (
+            <button className="btn sm" style={{ marginLeft: 12 }} onClick={() => void load()} data-testid="labeling-retry">{t("common.retry")}</button>
+          )}
+        </div>
+      )}
 
       {/* Undo banner */}
       {lastItem && (
         <div className="undo-banner">
           <span className="undo-text">
-            <span className="undo-label">{lastItem.my_label ?? "labeled"}</span>
+            <span className="undo-label">{lastItem.my_label}</span>
             {" — "}
             <span className="undo-excerpt">{(lastItem.content_text ?? "").slice(0, 60)}…</span>
           </span>
         </div>
       )}
 
-      {item ? (
+      {schemeLoaded && labels.length < 2 ? (
+        <div className="card" role="alert">
+          <h3 style={{ marginTop: 0 }}>{t("labeling.noScheme")}</h3>
+          <p>{t("labeling.noSchemeHint")}</p>
+          <Link to={`/projects/${projectId}/settings`} className="btn primary" style={{ textDecoration: "none" }}>{t("labeling.noSchemeAction")}</Link>
+        </div>
+      ) : item ? (
         <>
+          {item.doc_id && <DocumentContext projectId={projectId} itemId={item.item_id} />}
           <DataItemDisplay item={item} projectId={projectId} labels={labels} />
           <LabelingCard labels={labels} onSubmit={submit} disabled={submitting} />
-          <LabelComparison
-            manualLabel={comparison?.manual_label ?? item?.my_label}
-            llmLabel={comparison?.predicted_label ?? comparison?.accepted_label ?? item?.llm_label}
-            confidence={comparison?.confidence}
-            reasoning={comparison?.reasoning}
-          />
         </>
       ) : loading ? (
         <div className="card skeleton" style={{ height: 200 }} />
-      ) : (
+      ) : error ? null : (
         <div className="card" style={{ textAlign: "center", color: "var(--color-text-muted)" }}>
           {t("labeling.allDone")}
         </div>

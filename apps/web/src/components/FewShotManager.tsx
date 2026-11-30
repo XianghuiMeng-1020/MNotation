@@ -85,14 +85,14 @@ export function FewShotManager({ projectId, scheme }: { projectId: string; schem
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <p style={{ fontSize: 13, color: "var(--text-muted)", margin: 0 }}>
-        从数据项中挑选最多 20 条「金标」示例，用于 Few-shot 提示词（需先配置编码表）。
+        Pick up to 20 example units with their correct code; they are added to the model prompt as few-shot examples (a coding scheme is needed first).
       </p>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "flex-end" }}>
         <div style={{ flex: "1 1 200px" }}>
-          <label style={{ fontSize: 12, fontWeight: 600 }}>搜索条目</label>
+          <label style={{ fontSize: 12, fontWeight: 600 }}>Search units</label>
           <input
             className="input"
-            placeholder="item_id 或正文关键词…"
+            placeholder="Unit id or keyword…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             onBlur={searchItems}
@@ -100,7 +100,7 @@ export function FewShotManager({ projectId, scheme }: { projectId: string; schem
           />
         </div>
         <button type="button" className="btn sm" onClick={searchItems}>
-          搜索
+          Search
         </button>
       </div>
       {candidates.length > 0 && (
@@ -130,27 +130,27 @@ export function FewShotManager({ projectId, scheme }: { projectId: string; schem
       )}
       {pickItem && (
         <div style={{ padding: 12, background: "var(--surface-raised)", borderRadius: 8 }}>
-          <div style={{ fontSize: 12, marginBottom: 8 }}>已选: <strong>{pickItem.item_id}</strong></div>
+          <div style={{ fontSize: 12, marginBottom: 8 }}>Selected: <strong>{pickItem.item_id}</strong></div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
             <select className="input" value={labelDraft} onChange={(e) => setLabelDraft(e.target.value)} style={{ minWidth: 140 }}>
-              <option value="">选择标签…</option>
+              <option value="">Choose a code…</option>
               {scheme.map((c) => (
                 <option key={c.code} value={c.code}>
                   {c.code}
                 </option>
               ))}
             </select>
-            <input className="input" placeholder="备注（可选）" value={noteDraft} onChange={(e) => setNoteDraft(e.target.value)} style={{ flex: 1, minWidth: 120 }} />
+            <input className="input" placeholder="Note (optional)" value={noteDraft} onChange={(e) => setNoteDraft(e.target.value)} style={{ flex: 1, minWidth: 120 }} />
             <button type="button" className="btn primary sm" onClick={addExample} disabled={!labelDraft}>
-              加入列表
+              Add
             </button>
           </div>
         </div>
       )}
       <div>
-        <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>当前示例 ({examples.length}/20)</div>
+        <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>Current examples ({examples.length}/20)</div>
         {examples.length === 0 ? (
-          <p style={{ fontSize: 12, color: "var(--text-muted)" }}>暂无</p>
+          <p style={{ fontSize: 12, color: "var(--text-muted)" }}>None yet</p>
         ) : (
           <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13 }}>
             {examples.map((e) => (
@@ -158,7 +158,7 @@ export function FewShotManager({ projectId, scheme }: { projectId: string; schem
                 <code>{e.item_id}</code> → <strong>{e.example_label}</strong>
                 {e.note ? <span style={{ color: "var(--text-muted)" }}> ({e.note})</span> : null}{" "}
                 <button type="button" className="btn sm" style={{ padding: "0 6px" }} onClick={() => remove(e.item_id)}>
-                  移除
+                  Remove
                 </button>
               </li>
             ))}
@@ -166,7 +166,7 @@ export function FewShotManager({ projectId, scheme }: { projectId: string; schem
         )}
       </div>
       <button type="button" className="btn primary" disabled={saving} onClick={saveAll}>
-        {saving ? "保存中…" : "保存到服务器"}
+        {saving ? "Saving…" : "Save"}
       </button>
     </div>
   );

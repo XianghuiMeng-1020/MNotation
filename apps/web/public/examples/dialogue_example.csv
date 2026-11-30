@@ -1,0 +1,13 @@
+turn,speaker,text
+1,Tutor,"What part of the problem did you try first?"
+2,Student,"I started by drawing the triangle, but I got stuck on the angle."
+3,Tutor,"Okay. What do you already know about the angles in a triangle?"
+4,Student,"They add up to 180, I think."
+5,Tutor,"Right. So how could you use that here?"
+6,Student,"Oh, I can subtract the two angles I know. So it's 65."
+7,Tutor,"Good. Can you explain why that works?"
+8,Student,"Um... because the total has to be 180?"
+9,老师,"很好。你能再检查一次计算吗？"
+10,学生,"我再算一遍，结果还是 65。"
+11,Tutor,"Great, you have checked it twice. Shall we try a harder one?"
+12,Student,"Yes, but I'm worried I'll get confused again."

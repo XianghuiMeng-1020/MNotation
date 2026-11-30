@@ -6,6 +6,34 @@ export type Phase = "normal" | "active" | "conflict_resolution";
 export type Task = "manual" | "llm";
 export type LlmMode = "prompt1" | "prompt2" | "custom";
 
+export type Phase2Settings = {
+  llm_provider: "mock" | "live";
+  show_ai_explanation: boolean;
+  show_ai_self_confidence: boolean;
+  collect_human_explanation: boolean;
+  collect_human_confidence: boolean;
+  require_explanation_on_override: boolean;
+  llm_context_scope: "document" | "unit";
+};
+export type Phase2State = {
+  open: boolean; opened_at: string | null; settings: Phase2Settings; role: string | null; conditions: LlmMode[]; demo_mode: boolean;
+  my: { total_units: number; h1_done: number; h2_done: number; h2_pending: number };
+};
+export type Phase2Proposal = {
+  proposal_id: string; item_id: string; prompt_condition: LlmMode; proposed_label: string; provider: string; model: string | null; is_demo: boolean; created_at: string;
+  explanation: string | null; self_reported_confidence: number | null; confidence_note: string | null; context_scope?: "unit" | "document";
+};
+export type Phase2Unit = {
+  item_id: string; ordering: number; text: string; h1_label: string; proposal: Phase2Proposal | null; doc_id?: string | null; unit_index?: number | null;
+  decision: null | { decision_id: string; final_label: string; interaction_type: "accept" | "override" | "bulk_accept"; proposal_id: string; prompt_condition: LlmMode };
+};
+export type EdAlParamsBody = { candidate_k: number; top_h: number; sample_n: number; active_m: number; temperature: number; seed: number };
+export type DocumentContextData = {
+  doc_id: string; doc_title: string | null; dataset_id: string; target_item_id: string; target_index: number;
+  units: Array<{ item_id: string; unit_index: number; paragraph_index: number; text: string }>;
+};
+export type ReannotationUnit = { item_id: string; rank: number; text: string; doc_id?: string | null; unit_index?: number | null; my_label: string | null; kind: "first_annotation" | "revisit"; available: boolean; blocked_reason: string | null };
+
 export type AttemptPayload = {
   shown_at_epoch_ms: number;
   answered_at_epoch_ms: number;
@@ -23,15 +51,45 @@ function adminHeaders(token?: string, extra?: HeadersInit) {
   return { ...(extra ?? {}), ...(resolved ? { Authorization: `Bearer ${resolved}` } : {}) } as HeadersInit;
 }
 
+/** Error thrown for every non-2xx API response. `message` stays the raw body (older pages parse it); use describeApiError() for display. */
+export class ApiError extends Error {
+  status: number;
+  code: string;
+  body: any;
+  constructor(status: number, text: string) {
+    super(text || `HTTP ${status}`);
+    this.status = status;
+    let body: any = null;
+    try { body = JSON.parse(text); } catch { /* plain text */ }
+    this.body = body;
+    this.code = typeof body?.error === "string" ? body.error : `http_${status}`;
+  }
+}
+
+/** Human-readable text for an API failure (server `message` if present, else a short generic text). */
+export function describeApiError(e: unknown, fallback = "Request failed"): string {
+  if (e instanceof ApiError && e.status === 401) return "You are not signed in (the session cookie was not accepted or has expired). Sign in again; if this repeats, check that your browser allows cookies for this site.";
+  if (e instanceof ApiError) return String(e.body?.message ?? e.body?.error ?? e.message ?? fallback).slice(0, 400);
+  if (e instanceof TypeError) return "Network error: the server could not be reached.";
+  if ((e as { name?: string } | null)?.name === "TimeoutError") return "The server did not answer in time. Check your connection and try again.";
+  return e instanceof Error ? e.message.slice(0, 400) : fallback;
+}
+
+/** Writes are never timed out: abandoning one in the browser does not undo it on the server. */
+export const GET_TIMEOUT_MS = 30_000;
+
 async function req(path: string, init?: RequestInit) {
+  const isGet = (init?.method ?? "GET").toUpperCase() === "GET";
+  const signal = init?.signal ?? (isGet && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(GET_TIMEOUT_MS) : undefined);
   const res = await fetch(`${API_BASE}${path}`, {
     credentials: "include",
     headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
     ...init,
+    signal,
   });
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(text || `HTTP ${res.status}`);
+    throw new ApiError(res.status, text);
   }
   if (res.status === 204) return null;
   return res.json();
@@ -54,7 +112,8 @@ async function reqBlob(path: string, init?: RequestInit) {
 }
 
 export const api = {
-  login: (email: string, name?: string) => req("/api/auth/login", { method: "POST", body: JSON.stringify({ email, name }) }),
+  login: (email: string, password: string, name?: string, activationToken?: string) => req("/api/auth/login", { method: "POST", body: JSON.stringify({ email, password, name, ...(activationToken ? { activation_token: activationToken } : {}) }) }),
+  resetPassword: (email: string, activationToken: string, password: string) => req("/api/auth/password-reset", { method: "POST", body: JSON.stringify({ email, activation_token: activationToken, password }) }),
   me: () => req("/api/auth/me"),
   logout: () => req("/api/auth/logout", { method: "POST" }),
 
@@ -62,7 +121,8 @@ export const api = {
   getProjects: () => req("/api/projects"),
   getProject: (id: string) => req(`/api/projects/${id}`),
   updateProject: (id: string, body: unknown) => req(`/api/projects/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
-  deleteProject: (id: string) => req(`/api/projects/${id}`, { method: "DELETE" }),
+  deleteProject: (id: string, eraseProvenance = false) =>
+    req(`/api/projects/${id}?confirm=${encodeURIComponent(id)}${eraseProvenance ? "&erase_provenance=yes" : ""}`, { method: "DELETE" }),
 
   addMember: (id: string, body: unknown) => req(`/api/projects/${id}/members`, { method: "POST", body: JSON.stringify(body) }),
   removeMember: (id: string, userId: string) => req(`/api/projects/${id}/members/${userId}`, { method: "DELETE" }),
@@ -93,22 +153,43 @@ export const api = {
   nextLabelItem: (id: string, phase: Phase, task: Task) => req(`/api/projects/${id}/labeling/next?phase=${phase}&task=${task}`),
   submitLabel: (id: string, body: unknown) => req(`/api/projects/${id}/labeling/submit`, { method: "POST", body: JSON.stringify(body) }),
   undoLabel: (id: string, body: unknown) => req(`/api/projects/${id}/labeling/undo`, { method: "POST", body: JSON.stringify(body) }),
+  getDocumentContext: (id: string, itemId: string) =>
+    req(`/api/projects/${id}/items/${encodeURIComponent(itemId)}/document-context`) as Promise<{ document: DocumentContextData | null }>,
   getLabelItem: (id: string, itemId: string) => req(`/api/projects/${id}/labeling/item/${itemId}`),
   getLabelComparison: (id: string, itemId: string) => req(`/api/projects/${id}/labeling/item/${itemId}/comparison`),
 
-  runProjectLlm: (id: string, body: unknown) => req(`/api/projects/${id}/llm/run`, { method: "POST", body: JSON.stringify(body) }),
-  runLlmBatch: (id: string, body: unknown) => req(`/api/projects/${id}/llm/run-batch`, { method: "POST", body: JSON.stringify(body) }),
-  acceptProjectLlm: (id: string, body: unknown) => req(`/api/projects/${id}/llm/accept`, { method: "POST", body: JSON.stringify(body) }),
-  getProjectCustomCount: (id: string, itemId: string) => req(`/api/projects/${id}/llm/custom/count?item_id=${itemId}`),
+  // ─── Phase 2 (AI-assisted review) with H1/A/H2 provenance ───────────────
+  getPhase2State: (id: string) => req(`/api/projects/${id}/phase2/state`) as Promise<Phase2State>,
+  setPhase2Settings: (id: string, body: Partial<Phase2Settings>) => req(`/api/projects/${id}/phase2/settings`, { method: "POST", body: JSON.stringify(body) }),
+  openPhase2: (id: string, open: boolean) => req(`/api/projects/${id}/phase2/open`, { method: "POST", body: JSON.stringify({ open }) }),
+  getPhase2Units: (id: string, condition: LlmMode) => req(`/api/projects/${id}/phase2/units?condition=${condition}`) as Promise<{ condition: LlmMode; units: Phase2Unit[]; pending: number }>,
+  requestProposal: (id: string, body: { item_id: string; prompt_condition: LlmMode; custom_prompt_text?: string; regenerate?: boolean }) =>
+    req(`/api/projects/${id}/phase2/proposal`, { method: "POST", body: JSON.stringify(body) }) as Promise<{ proposal: Phase2Proposal; reused?: boolean }>,
+  generateProposalBatch: (id: string, body: { prompt_condition: "prompt1" | "prompt2"; regenerate?: boolean }) =>
+    req(`/api/projects/${id}/phase2/proposals/generate-batch`, { method: "POST", body: JSON.stringify(body) }),
+  decidePhase2: (id: string, body: { item_id: string; proposal_id: string; action: "accept" | "override"; final_label?: string; explanation?: string; confidence?: number; active_ms?: number; client_request_id: string }) =>
+    req(`/api/projects/${id}/phase2/decide`, { method: "POST", body: JSON.stringify(body) }),
+  acceptAllPhase2: (id: string, body: { prompt_condition: LlmMode; items: Array<{ item_id: string; proposal_id: string }>; expected_count: number; client_request_id: string }) =>
+    req(`/api/projects/${id}/phase2/accept-all`, { method: "POST", body: JSON.stringify(body) }),
+  getPhase2Dashboard: (id: string) => req(`/api/projects/${id}/phase2/dashboard`),
+  getCustomPromptCount: (id: string, itemId: string) => req(`/api/projects/${id}/llm/custom/count?item_id=${encodeURIComponent(itemId)}`),
+  exportProvenance: (id: string, opts: { format: "csv" | "jsonl" | "json"; table: "units" | "proposals" | "legacy" | "reannotations"; includeText?: boolean; identify?: boolean }) =>
+    reqBlob(`/api/projects/${id}/export/provenance?format=${opts.format}&table=${opts.table}${opts.includeText ? "&include_text=1" : ""}${opts.identify ? "&identify=1" : ""}`),
   pingLlm: () => req("/api/llm/ping", { method: "POST" }),
 
   getProjectPrompts: (id: string) => req(`/api/projects/${id}/prompts`),
   setProjectPrompts: (id: string, body: unknown) => req(`/api/projects/${id}/prompts`, { method: "POST", body: JSON.stringify(body) }),
 
-  runAl: (id: string) => req(`/api/projects/${id}/al/run`, { method: "POST" }),
-  getAlStatus: (id: string, runId: string) => req(`/api/projects/${id}/al/status?run_id=${runId}`),
-  ensureAlAssignments: (id: string) => req(`/api/projects/${id}/al/ensure-assignments`, { method: "POST" }),
-  getAlScores: (id: string) => req(`/api/projects/${id}/al/scores`),
+  // ─── ED-AL selection and re-annotation ───────────────────────────────────
+  runEdAl: (id: string, body: Partial<EdAlParamsBody>) => req(`/api/projects/${id}/al/run`, { method: "POST", body: JSON.stringify(body) }),
+  stepEdAl: (id: string, runId: string) => req(`/api/projects/${id}/al/run-step`, { method: "POST", body: JSON.stringify({ run_id: runId }) }),
+  getAlStatus: (id: string, runId: string) => req(`/api/projects/${id}/al/status?run_id=${encodeURIComponent(runId)}`),
+  publishAl: (id: string, runId?: string) => req(`/api/projects/${id}/al/publish`, { method: "POST", body: JSON.stringify(runId ? { run_id: runId } : {}) }),
+  getAlScores: (id: string, runId?: string) => req(`/api/projects/${id}/al/scores${runId ? `?run_id=${encodeURIComponent(runId)}` : ""}`),
+  getAlResults: (id: string) => req(`/api/projects/${id}/al/results`),
+  getReannotationUnits: (id: string) => req(`/api/projects/${id}/reannotation/units`) as Promise<{ run_id: string; units: ReannotationUnit[]; pending: number }>,
+  submitReannotation: (id: string, body: { item_id: string; label: string; run_id?: string; note?: string; active_ms?: number; client_request_id: string }) =>
+    req(`/api/projects/${id}/reannotation/submit`, { method: "POST", body: JSON.stringify(body) }),
 
   calculateIrr: (id: string) => req(`/api/projects/${id}/irr/calculate`, { method: "POST" }),
   getLatestIrr: (id: string) => req(`/api/projects/${id}/irr/latest`),
@@ -283,6 +364,9 @@ export const api = {
     return { blob: await r.blob(), meta };
   },
   shareStats: (token: string) => req(`/api/share/stats?token=${encodeURIComponent(token)}`),
+  // Client-error reporting is served by the V1 workshop backend only; the V2 worker has no such route, so it is a no-op unless that backend is enabled.
   reportClientError: (payload: { message: string; stack?: string; page?: string; extra?: unknown }) =>
-    req("/api/client/errors", { method: "POST", body: JSON.stringify(payload) }),
+    import.meta.env.VITE_ENABLE_V1_WORKSHOP === "true"
+      ? req("/api/client/errors", { method: "POST", body: JSON.stringify(payload) })
+      : Promise.resolve(null),
 };
