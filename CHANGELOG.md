@@ -1,6 +1,6 @@
 # Changelog
 
-## [1.1.0] — unreleased (branch `e1-engineering-gate`)
+## [1.1.0] — 2026-11-30
 ### Fixed
 * Re-annotation (ED-AL) settings on the Phase 2 controls page: an edited value could silently revert to its default when the next field was edited before the page had re-drawn (seen once in CI: the run was sent with the default `top_h` and refused). Each edit now updates the latest values; the same applies to the export options.
 * `docs/API.md` named a route that does not exist (`DELETE /webhooks`; the route is `DELETE /webhooks/:webhookId`) and omitted 26 existing routes (project settings, members, prompts, few-shot examples, audit log, survey import, label export, statistics, live-update streams). Every Worker route is now listed with its method and access rule.
