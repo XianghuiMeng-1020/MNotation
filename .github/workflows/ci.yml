@@ -30,6 +30,8 @@ jobs:
         run: npm run typecheck
       - name: Build web
         run: npm run build:web
+      - name: Check Pages deploy layout
+        run: node scripts/check-pages-deploy.mjs
       - name: Unit tests (worker + web)
         run: npm run test:unit
       - name: Independent Python provenance self-test

@@ -27,6 +27,8 @@ jobs:
         run: CI=1 npx wrangler d1 migrations apply mnotation_db --local
       - name: Run web tests
         run: npm run test:web
+      - name: Check Pages deploy layout
+        run: node scripts/check-pages-deploy.mjs
 
   deploy-api:
     if: github.event_name == 'push'
@@ -68,11 +70,13 @@ jobs:
         run: npm ci
       - name: Build frontend
         run: npm run build:web
-      # The web build copies apps/web/functions into dist/functions, which is what Pages actually serves.
+      # Wrangler 4.80 compiles Pages Functions from ./functions in the working directory.
+      # Deploying apps/web/dist from the repository root publishes the site without the /api proxy.
       # APP_ENV, V2_API_ORIGIN and V1_API_ORIGIN are Pages project settings, not files in dist. If they are
       # missing or inconsistent the proxy returns 503 or 410 and does not call a backend. Set them separately
       # for the production project and the staging project before this job runs.
       - name: Deploy Pages
-        run: npx wrangler pages deploy apps/web/dist --project-name=mnotation --branch=main --commit-hash=${{ github.sha }}
+        working-directory: apps/web
+        run: npx --prefix .. wrangler pages deploy dist --project-name=mnotation --branch=main --commit-hash=${{ github.sha }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

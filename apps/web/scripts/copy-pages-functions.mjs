@@ -1,5 +1,7 @@
-// Pages serves functions only from <deploy dir>/functions. The build output is apps/web/dist, so the
-// proxy has to be copied there or `wrangler pages deploy apps/web/dist` publishes a site with no proxy.
+// Wrangler 4.80 compiles Pages Functions from ./functions in the working directory, which is
+// apps/web/functions when the deploy runs there. This copy keeps the same source inside dist/functions
+// for inspection. It does not by itself attach the proxy: deploying apps/web/dist from the repository
+// root still publishes a site whose /api is the SPA.
 import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
