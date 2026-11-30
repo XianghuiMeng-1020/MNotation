@@ -25,6 +25,7 @@ export function TeamManager({ projectId, members, currentUserId, isOwner, onUpda
   const [inviteSuccess, setInviteSuccess] = useState("");
   const [removing, setRemoving] = useState<string | null>(null);
   const [inviteRole, setInviteRole] = useState<"coder" | "reviewer" | "guest" | "admin">("coder");
+  const [issuedCode, setIssuedCode] = useState<{ email: string; token: string } | null>(null);
 
   const invite = async () => {
     const email = inviteEmail.trim().toLowerCase();
@@ -35,8 +36,9 @@ export function TeamManager({ projectId, members, currentUserId, isOwner, onUpda
     setInviteError("");
     setInviteSuccess("");
     try {
-      await api.addMember(projectId, { email, role: inviteRole });
+      const res = await api.addMember(projectId, { email, role: inviteRole }) as { activation_token?: string };
       setInviteEmail("");
+      setIssuedCode(res.activation_token ? { email, token: res.activation_token } : null);
       setInviteSuccess(`Invited ${email}`);
       onUpdate?.();
     } catch (e: any) {
@@ -139,6 +141,12 @@ export function TeamManager({ projectId, members, currentUserId, isOwner, onUpda
           </div>
           {inviteError && <p style={{ color: "#ef4444", fontSize: "0.82rem", marginTop: "0.3rem" }}>{inviteError}</p>}
           {inviteSuccess && <p style={{ color: "#22c55e", fontSize: "0.82rem", marginTop: "0.3rem" }}>{inviteSuccess}</p>}
+          {issuedCode && (
+            <div style={{ marginTop: "0.6rem" }}>
+              <p style={{ fontSize: "0.82rem" }}>{t("settings.activationOnce")}</p>
+              <pre data-testid="activation-token" style={{ whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{issuedCode.email}{"\n"}{issuedCode.token}</pre>
+            </div>
+          )}
           <p style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginTop: "0.3rem" }}>
             {members.length}/10 members
           </p>

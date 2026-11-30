@@ -20,6 +20,7 @@ export function CreateProjectPage() {
   const nav = useNavigate();
   const [step, setStep] = useState(1);
   const [creating, setCreating] = useState(false);
+  const [issuedInvites, setIssuedInvites] = useState<{ projectId: string; codes: Array<{ email: string; activation_token: string }> } | null>(null);
   const [error, setError] = useState("");
 
   // Form state
@@ -122,6 +123,12 @@ export function CreateProjectPage() {
         window.alert(warnings.join("\n"));
       }
 
+      const codesIssued = ((res.invitations ?? []) as Array<{ email?: string; activation_token?: string }>)
+        .filter((i): i is { email: string; activation_token: string } => !!i.email && !!i.activation_token);
+      if (codesIssued.length > 0) {
+        setIssuedInvites({ projectId, codes: codesIssued });
+        return;
+      }
       nav(`/projects/${projectId}`);
     } catch (e: any) {
       setError(describeApiError(e) || t("common.error"));
@@ -136,6 +143,18 @@ export function CreateProjectPage() {
     { value: "dialogue", icon: "💬", label: t("projects.dataType.dialogue"), hint: t("wizard.typeHint.dialogue") },
     { value: "generic", icon: "🔤", label: t("projects.dataType.generic"), hint: t("wizard.typeHint.generic") },
   ];
+
+  if (issuedInvites) {
+    return (
+      <div className="page" style={{ maxWidth: "700px", margin: "0 auto" }} data-testid="activation-codes">
+        <h1>{t("wizard.activationCodes")}</h1>
+        {issuedInvites.codes.map((c) => (
+          <pre key={c.email} data-testid="activation-token" style={{ whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{c.email}{"\n"}{c.activation_token}</pre>
+        ))}
+        <button className="btn primary" data-testid="activation-continue" onClick={() => nav(`/projects/${issuedInvites.projectId}`)}>{t("common.next")}</button>
+      </div>
+    );
+  }
 
   return (
     <div className="page" style={{ maxWidth: "700px", margin: "0 auto" }}>

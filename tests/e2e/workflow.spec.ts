@@ -52,6 +52,33 @@ async function login(page: Page, tag: string, locale: "en" | "zh-Hans" = "en", e
   await page.waitForURL("**/projects");
 }
 
+test("an invited account cannot be claimed with only its e-mail address", async ({ page, context }) => {
+  const ownerEmail = `e2e-owner-${Date.now()}@example.org`;
+  await login(page, "owner", "en", ownerEmail);
+  const created = await page.request.post("/api/projects", { data: { name: "invite gate", data_type: "sentence", coding_scheme: [{ code: "A", description: "" }, { code: "B", description: "" }] } });
+  expect(created.ok()).toBeTruthy();
+  const pid = (await created.json()).project_id as string;
+  const invitee = `e2e-invitee-${Date.now()}@example.org`;
+  const invited = await page.request.post(`/api/projects/${pid}/members`, { data: { email: invitee, role: "coder" } });
+  expect(invited.ok()).toBeTruthy();
+  const token = (await invited.json()).activation_token as string;
+  expect(token.length).toBeGreaterThan(20);
+  await context.clearCookies();
+  await page.goto("/login");
+  await page.locator("#login-email").fill(invitee);
+  await page.locator("#login-password").fill("invitee-password-1");
+  await page.getByRole("button", { name: /→/ }).click();
+  await expect(page.getByTestId("login-error")).toContainText("activation code");
+  await expect(page).toHaveURL(/\/login$/);
+  expect((await page.request.get("/api/projects")).status()).toBe(401);
+  await page.locator("#login-activation").fill(token);
+  await page.getByRole("button", { name: /→/ }).click();
+  await page.waitForURL("**/projects");
+  const mine = await page.request.get("/api/projects");
+  expect(mine.ok()).toBeTruthy();
+  expect(JSON.stringify(await mine.json())).toContain(pid);
+});
+
 test("sign-in: the first sign-in sets the password, a wrong password is refused, the right one works", async ({ page, context }) => {
   const email = `e2e-pw-${Date.now()}@example.org`;
   await login(page, "pw", "en", email, "first-password-1");

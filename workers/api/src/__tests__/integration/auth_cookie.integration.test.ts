@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { createSessionCookieValue } from "../../auth";
-import { API, Client, uniq } from "./client";
+import { API, Client, operatorActivation, uniq } from "./client";
 
 /** Regression: WebKit/Safari drop `Secure` cookies on plain http, so login looked fine but every later call was "unauthorized". */
 describe("session cookie attributes", () => {
   it("over http (local dev) the cookie has no Secure flag and is SameSite=Lax; HttpOnly stays on", async () => {
-    const r = await fetch(`${API}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: `cookie-${uniq()}@example.org`, password: "cookie-test-password" }) });
+    const email = `cookie-${uniq()}@example.org`;
+    const issued = await operatorActivation(email, "activate");
+    const r = await fetch(`${API}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password: "cookie-test-password", activation_token: issued.activation_token }) });
     expect(r.status).toBe(200);
     const sc = r.headers.get("set-cookie") ?? "";
     expect(sc).toMatch(/^mnotation_user=/);
@@ -33,7 +35,7 @@ describe("per-account API rate limit", () => {
       const statuses = (await Promise.all(Array.from({ length: 4 }, (_, i) => c.get(i % 2 ? "/api/projects" : "/api/auth/me")))).map((r) => r.status);
       expect(statuses).toEqual(Array(4).fill(200));
     }
-  });
+  }, 120_000);
   it("allows 300 requests per minute and refuses the next one", async () => {
     const c = await new Client(`ratelimit-${uniq()}@example.org`).login();
     const statuses: number[] = [];
@@ -53,13 +55,18 @@ describe("deployed version", () => {
   });
 });
 
-const signIn = (email: string, password?: string) =>
-  fetch(`${API}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(password === undefined ? { email } : { email, password }) });
+const signIn = (email: string, password?: string, activation?: string) =>
+  fetch(`${API}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, ...(password === undefined ? {} : { password }), ...(activation ? { activation_token: activation } : {}) }) });
 
 describe("account passwords", () => {
-  it("the first sign-in sets the password; later sign-ins need exactly that password", async () => {
+  it("a new e-mail cannot set a password without an activation code; with one, later sign-ins need exactly that password", async () => {
     const email = `pw-${uniq()}@example.org`;
-    const first = await signIn(email, "first-password-123");
+    const bare = await signIn(email, "first-password-123");
+    expect(bare.status).toBe(401);
+    expect(((await bare.json()) as any).error).toBe("activation_required");
+    expect(bare.headers.get("set-cookie")).toBeNull();
+    const issued = await operatorActivation(email, "activate");
+    const first = await signIn(email, "first-password-123", issued.activation_token);
     expect(first.status).toBe(200);
     expect(((await first.json()) as any).password_set).toBe(true);
     const again = await signIn(email, "first-password-123");
@@ -69,32 +76,43 @@ describe("account passwords", () => {
     expect(wrong.status).toBe(401);
     expect(((await wrong.json()) as any).error).toBe("invalid_credentials");
     expect(wrong.headers.get("set-cookie")).toBeNull();
-    expect((await signIn(email.toUpperCase(), "some-other-password")).status).toBe(401); // e-mail is case-insensitive
+    expect((await signIn(email.toUpperCase(), "some-other-password")).status).toBe(401);
   });
-  it("e-mail-only sign-in is refused; a short first password claims nothing", async () => {
+  it("e-mail-only sign-in is refused, and a short password does not burn a valid activation code", async () => {
     const email = `pw-short-${uniq()}@example.org`;
     expect((await signIn(email)).status).toBe(400);
-    const short = await signIn(email, "short");
+    const issued = await operatorActivation(email, "activate");
+    const short = await signIn(email, "short", issued.activation_token);
     expect(short.status).toBe(400);
     expect(((await short.json()) as any).error).toBe("password_too_short");
-    const ok = await signIn(email, "long-enough-password");
+    const ok = await signIn(email, "long-enough-password", issued.activation_token);
     expect(ok.status).toBe(200);
     expect(((await ok.json()) as any).password_set).toBe(true);
   });
-  it("an invited account sets its password at its first sign-in and keeps its membership", async () => {
+  it("an invited account keeps its membership and can activate only with the code the invitation returned", async () => {
     const owner = await new Client(`pw-owner-${uniq()}@example.org`).login();
     const pid = (await owner.post("/api/projects", { name: "invite " + uniq(), data_type: "sentence", coding_scheme: [{ code: "A", description: "" }, { code: "B", description: "" }] })).json.project_id;
     const invitee = new Client(`pw-invitee-${uniq()}@example.org`, "invitee-password-1");
-    expect((await owner.post(`/api/projects/${pid}/members`, { email: invitee.email, role: "coder" })).status).toBe(200);
-    await invitee.login();
+    const invited = await owner.post(`/api/projects/${pid}/members`, { email: invitee.email, role: "coder" });
+    expect(invited.status).toBe(200);
+    expect(typeof invited.json.activation_token).toBe("string");
+    expect(invited.text).not.toMatch(/password_hash|pbkdf2/i);
+    const stranger = await signIn(invitee.email, "stranger-password-9");
+    expect(stranger.status).toBe(401);
+    expect(((await stranger.json()) as any).error).toBe("activation_required");
+    const ok = await signIn(invitee.email, invitee.password, invited.json.activation_token);
+    expect(ok.status).toBe(200);
+    invitee.cookie = (ok.headers.get("set-cookie") ?? "").split(";")[0];
     expect((await invitee.get(`/api/projects/${pid}`)).status).toBe(200);
+    expect((await signIn(invitee.email, "stranger-password-9")).status).toBe(401);
     const members = (await owner.get(`/api/projects/${pid}/members`)).text;
     expect(members).not.toMatch(/password/i);
     expect((await invitee.get("/api/auth/me")).text).not.toMatch(/password|pbkdf2/i);
   });
   it("repeated failures lock the e-mail for a while, even for the right password", async () => {
     const email = `pw-lock-${uniq()}@example.org`;
-    expect((await signIn(email, "the-right-password")).status).toBe(200);
+    const issued = await operatorActivation(email, "activate");
+    expect((await signIn(email, "the-right-password", issued.activation_token)).status).toBe(200);
     for (let i = 0; i < 10; i++) expect((await signIn(email, `wrong-password-${i}`)).status).toBe(401);
     const locked = await signIn(email, "the-right-password");
     expect(locked.status).toBe(429);

@@ -12,7 +12,7 @@ import type { Env } from "./types";
 import { getUser } from "./auth";
 import { getActiveScheme } from "./db";
 import { json, nowIso, parseJsonSafe, uid } from "./utils";
-import { LlmError, runProposal } from "./llm";
+import { LlmError, callerMustUseMock, runProposal } from "./llm";
 import { getDocumentContext, llmDocumentText } from "./documentContext";
 import { parseEdAlParams, seededShuffle, selectEdAl, shannonEntropy, type EdAlParams, type Scored } from "./edal";
 import type { Phase2Deps } from "./phase2";
@@ -49,9 +49,10 @@ export function registerReannotationRoutes(app: Hono<{ Bindings: Env }>, deps: P
     const sc = await getActiveScheme(env, projectId);
     return (sc.labels ?? []).map((x: any) => String(x.code));
   }
-  async function providerMode(env: Env, projectId: string): Promise<"mock" | "live"> {
+  async function providerMode(env: Env, projectId: string, userId: string): Promise<"mock" | "live"> {
     const s = parseJsonSafe<any>(await cfg(env, projectId, "phase2_settings"), {});
-    return s.llm_provider === "mock" || env.LLM_FORCE_MOCK === "true" ? "mock" : "live";
+    const demo = (await env.DB.prepare("SELECT demo FROM users WHERE user_id=?").bind(userId).first<{ demo: number }>())?.demo === 1;
+    return callerMustUseMock(env, { projectProvider: s.llm_provider === "mock" ? "mock" : "live", demo }) ? "mock" : "live";
   }
 
   /** Score up to one batch of candidates; when all are scored, run the selection and persist. */
@@ -131,7 +132,7 @@ export function registerReannotationRoutes(app: Hono<{ Bindings: Env }>, deps: P
     const params = parsed.params;
     const candidates = seededShuffle(items, params.seed).slice(0, Math.min(params.candidateK, items.length));
     const effective: EdAlParams = { ...params, topH: Math.min(params.topH, candidates.length), activeM: Math.min(params.activeM, Math.min(params.topH, candidates.length)) };
-    const st: RunState = { method: "ed_al_v1", params: effective, provider: await providerMode(c.env, projectId), candidate_ids: candidates, scored: [], idx: 0, warnings: [], failed_samples: 0, total_samples: 0 };
+    const st: RunState = { method: "ed_al_v1", params: effective, provider: await providerMode(c.env, projectId, getUser(c).userId), candidate_ids: candidates, scored: [], idx: 0, warnings: [], failed_samples: 0, total_samples: 0 };
     const runId = uid("al_");
     await c.env.DB.prepare("INSERT INTO al_runs(run_id,project_id,created_at,status,detail_json) VALUES(?,?,?,?,?)").bind(runId, projectId, nowIso(), "running", JSON.stringify(st)).run();
     await deps.appendAudit(c.env, projectId, getUser(c).userId, "al.run", "al_run", runId, { ...effective, provider: st.provider });

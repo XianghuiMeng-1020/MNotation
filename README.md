@@ -31,7 +31,7 @@ Terminal 2 — web app:
 npm run dev:web                            # http://localhost:5173 (proxies /api to 8787)
 ```
 
-Then open <http://localhost:5173>, sign in with any e-mail and a password of your choice (the first sign-in sets it, at least 10 characters), and follow [docs/USER_GUIDE.md](docs/USER_GUIDE.md): create a project, choose an example file
+Then open <http://localhost:5173>. The worker started above is the reviewer demonstration: a brand-new e-mail can choose a password (at least 10 characters). An e-mail that already has an account still needs an activation code, and a demonstration account cannot call a paid model. Follow [docs/USER_GUIDE.md](docs/USER_GUIDE.md): create a project, choose an example file
 (`apps/web/public/examples/*`), label, switch the project's provider to **Demonstration (no network, no key)** in *AI-assisted review (Phase 2) → Phase 2 controls & dashboard*, review suggestions, export provenance.
 The mock provider is a deterministic placeholder (pages are badged **DEMO**); it is not evidence of model quality.
 

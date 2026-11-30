@@ -22,8 +22,16 @@ export const devRuntime = { restartRetries: 0 };
 export class Client {
   cookie = "";
   constructor(public email: string, public password = `test-password-${email}`) {}
-  async login(): Promise<this> {
-    const r = await slot(() => fetch(`${API}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: this.email, password: this.password }) }));
+  async login(activationToken?: string): Promise<this> {
+    const send = (token?: string) => slot(() => fetch(`${API}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: this.email, password: this.password, ...(token ? { activation_token: token } : {}) }) }));
+    let r = await send(activationToken);
+    if (r.status === 401 && !activationToken) {
+      const body = await r.clone().json().catch(() => null) as { error?: string } | null;
+      if (body?.error === "activation_required") {
+        const issued = await operatorActivation(this.email, "activate");
+        r = await send(issued.activation_token);
+      }
+    }
     if (!r.ok) throw new Error(`login failed ${r.status} ${await r.text()}`);
     const sc = r.headers.get("set-cookie") ?? "";
     this.cookie = sc.split(";")[0];
@@ -49,6 +57,16 @@ export class Client {
   }
   get = (p: string) => this.call("GET", p);
   post = (p: string, b?: unknown) => this.call("POST", p, b ?? {});
+}
+
+export const OPERATOR_TOKEN = process.env.OPERATOR_TOKEN ?? "integration-operator-token";
+
+/** Operator-issued code. Tests use this to exercise the production activation path; it is not available to a requester who only knows an e-mail address. */
+export async function operatorActivation(email: string, purpose: "activate" | "reset", extra: Record<string, unknown> = {}) {
+  const r = await fetch(`${API}/api/operator/activations`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${OPERATOR_TOKEN}` }, body: JSON.stringify({ email, purpose, ...extra }) });
+  const text = await r.text();
+  if (!r.ok) throw new Error(`operator activation ${r.status} ${text}`);
+  return JSON.parse(text) as { activation_token: string; activation_expires_at: string; email: string; purpose: string };
 }
 
 export const uniq = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;

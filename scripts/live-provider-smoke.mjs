@@ -4,7 +4,9 @@
  * through the real application path: local Worker + fresh local D1 -> Phase 1 -> Phase 2 proposal -> H2 -> export.
  *
  *   QWEN_API_KEY=... node scripts/live-provider-smoke.mjs [--out report.json]
+ *   (optional) QWEN_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1         # China (Beijing) DashScope endpoint
  *   (optional) QWEN_BASE_URL=https://dashscope-intl.aliyuncs.com/compatible-mode/v1   # international DashScope endpoint
+ *   Use the endpoint for the region that issued the key. The default in the Worker is the China endpoint.
  *
  * Synthetic text only. About 5 successful model calls (zero-shot, few-shot, custom, essay in document scope) plus one call
  * with a deliberately invalid key to check failure handling. The key is passed to the Worker through a temporary
@@ -20,7 +22,7 @@ const outIdx = process.argv.indexOf("--out");
 const outFile = outIdx > 0 ? process.argv[outIdx + 1] : null;
 const key = process.env.QWEN_API_KEY;
 if (!key) {
-  console.error("BLOCKED: QWEN_API_KEY is not set. Provide a DashScope API key with access to qwen-plus, e.g.\n  QWEN_API_KEY=<key> node scripts/live-provider-smoke.mjs --out live-smoke.json");
+  console.error("BLOCKED: QWEN_API_KEY is not set. Put a DashScope key for qwen-plus in the environment of this process (a shell variable or a local secret store). Do not paste it into chat or a document.\n  QWEN_API_KEY=<key> node scripts/live-provider-smoke.mjs --out live-smoke.json\n  China keys: QWEN_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1\n  International keys: QWEN_BASE_URL=https://dashscope-intl.aliyuncs.com/compatible-mode/v1");
   process.exit(2);
 }
 
@@ -33,7 +35,7 @@ const redact = (s) => String(s).split(key).join("<redacted>");
 async function startWorker(apiKey) {
   const dir = mkdtempSync(join(tmpdir(), "mnotation-live-"));
   const envFile = join(dir, "smoke.env");
-  const lines = [`AUTH_COOKIE_SECRET=live-smoke-${Date.now()}`, "ALLOWED_ORIGINS=http://localhost:5173", `QWEN_API_KEY=${apiKey}`];
+  const lines = [`AUTH_COOKIE_SECRET=live-smoke-${Date.now()}`, "ALLOWED_ORIGINS=http://localhost:5173", "OPERATOR_TOKEN=live-smoke-operator", `QWEN_API_KEY=${apiKey}`];
   if (process.env.QWEN_BASE_URL) lines.push(`QWEN_BASE_URL=${process.env.QWEN_BASE_URL}`);
   writeFileSync(envFile, lines.join("\n") + "\n", { mode: 0o600 });
   const m = spawnSync("npx", ["wrangler", "d1", "migrations", "apply", "mnotation_db", "--local", "--persist-to", join(dir, "state")], { stdio: "ignore", env: { ...process.env, CI: "1" } });
@@ -59,8 +61,12 @@ async function call(method, path, body) {
 const post = (p, b = {}) => call("POST", p, b);
 const get = (p) => call("GET", p);
 async function login() {
-  const r = await fetch(`${API}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "live-smoke@example.org", password: "live-smoke-password" }) });
+  const issued = await fetch(`${API}/api/operator/activations`, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer live-smoke-operator" }, body: JSON.stringify({ email: "live-smoke@example.org", purpose: "activate" }) });
+  const issuedBody = await issued.json().catch(() => null);
+  if (!issued.ok || !issuedBody?.activation_token) throw new Error(`activation ${issued.status}`);
+  const r = await fetch(`${API}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "live-smoke@example.org", password: "live-smoke-password", activation_token: issuedBody.activation_token }) });
   cookie = (r.headers.get("set-cookie") ?? "").split(";")[0];
+  if (!r.ok) throw new Error(`login ${r.status}`);
 }
 async function exportRecords(pid, table) {
   const r = await get(`/api/projects/${pid}/export/provenance?format=json&table=${table}`);

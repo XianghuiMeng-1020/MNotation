@@ -37,7 +37,7 @@ for (const f of walk(join(root, "apps/web/src")).filter((f) => /\.(ts|tsx)$/.tes
 }
 const missing = calls.filter((c) => !matches(c.method, c.path));
 // Prefixes served by the V2 worker (also what functions/api/[[path]].ts proxies to it). Everything else is the hosted V1 workshop backend.
-const V2_PREFIX = /^\/api\/(projects|auth|health|llm\/ping)(\/|$)/;
+const V2_PREFIX = /^\/api\/(projects|auth|health|llm\/ping|operator)(\/|$)/;
 const v1Only = missing.filter((c) => !V2_PREFIX.test(c.path));
 const broken = missing.filter((c) => V2_PREFIX.test(c.path));
 const fmt = (c) => `${c.method} ${c.path}  (${c.file}:${c.line})`;

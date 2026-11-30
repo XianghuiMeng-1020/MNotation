@@ -17,7 +17,7 @@ import type { Env } from "./types";
 import { getUser } from "./auth";
 import { getActiveScheme } from "./db";
 import { json, nowIso, parseJsonSafe, uid } from "./utils";
-import { LlmError, runProposal } from "./llm";
+import { LlmError, callerMustUseMock, runProposal } from "./llm";
 import { classifyTransition, cohensKappa, TRANSITION_CATEGORIES } from "./transitions";
 import { csvCell } from "./exportUtils";
 import { getDocumentContext, llmDocumentText } from "./documentContext";
@@ -162,7 +162,8 @@ export function registerPhase2Routes(app: Hono<{ Bindings: Env }>, deps: Phase2D
     const ctx = await promptContext(c.env, projectId, condition, customText, mc.scope);
     let out;
     try {
-      out = await runProposal(c.env, { text: item.content_text, labels, prompt: ctx.text, mode: condition, fewShotBlock: ctx.fewShotBlock || undefined, mock: settings.llm_provider === "mock", documentContext: mc.documentText });
+      const demoCaller = (await c.env.DB.prepare("SELECT demo FROM users WHERE user_id=?").bind(getUser(c).userId).first<{ demo: number }>())?.demo === 1;
+      out = await runProposal(c.env, { text: item.content_text, labels, prompt: ctx.text, mode: condition, fewShotBlock: ctx.fewShotBlock || undefined, mock: callerMustUseMock(c.env, { projectProvider: settings.llm_provider, demo: demoCaller }), documentContext: mc.documentText });
     } catch (e) {
       if (e instanceof LlmError) return { status: e.httpStatus, body: { error: e.code, message: e.message } };
       console.error("proposal failed", e);
@@ -262,7 +263,8 @@ export function registerPhase2Routes(app: Hono<{ Bindings: Env }>, deps: Phase2D
     }
     const ctx = await promptContext(c.env, projectId, condition, customText, (await modelContext(c.env, projectId, body.item_id, settings)).scope);
     if (!body.regenerate) {
-      const isMock = settings.llm_provider === "mock" || c.env.LLM_FORCE_MOCK === "true";
+      const demoCaller = (await c.env.DB.prepare("SELECT demo FROM users WHERE user_id=?").bind(user.userId).first<{ demo: number }>())?.demo === 1;
+      const isMock = callerMustUseMock(c.env, { projectProvider: settings.llm_provider, demo: demoCaller });
       const existing = await c.env.DB.prepare(
         "SELECT * FROM ai_proposals WHERE project_id=? AND item_id=? AND prompt_condition=? AND prompt_sha256=? AND status='valid' AND ((provider='mock-deterministic')=?) ORDER BY created_at DESC, rowid DESC LIMIT 1"
       ).bind(projectId, body.item_id, condition, ctx.sha, isMock ? 1 : 0).first<any>();

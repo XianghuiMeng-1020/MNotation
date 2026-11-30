@@ -4,7 +4,7 @@
  *
  *   1. Build a database with the schema of the PREVIOUS RELEASE (git tag v1.0 migrations) in a temp dir.
  *   2. Load a synthetic fixture shaped like v1.0 data (scripts/fixtures/legacy_v1_0_fixture.sql).
- *   3. Fingerprint every table, apply the new migrations (0015–0018), fingerprint again.
+ *   3. Fingerprint every table, apply the new migrations (0015–0019), fingerprint again.
  *   4. Verify: row counts, byte-identical historical rows (original columns), PK/FK/integrity, missing-value semantics,
  *      then start the Worker on the migrated copy and verify exports/dashboard behave and never fabricate provenance.
  *
@@ -37,7 +37,7 @@ evidence.release_migrations = files;
 const relDir = join(dir, "_release_sql"); mkdirSync(relDir);
 for (const f of files) { const p = join(relDir, f.split("/").pop()); writeFileSync(p, git(["show", `${REL_TAG}:${f}`])); sh(["--file", p]); }
 check("previous-release schema built from tag", files.length >= 5, `${REL_TAG}: ${files.map((f) => f.split("/").pop()).join(", ")}`);
-const NEW = ["db/migrations/0015_provenance.sql", "db/migrations/0016_exposure_reannotation.sql", "db/migrations/0017_document_context.sql", "db/migrations/0018_account_password.sql"];
+const NEW = ["db/migrations/0015_provenance.sql", "db/migrations/0016_exposure_reannotation.sql", "db/migrations/0017_document_context.sql", "db/migrations/0018_account_password.sql", "db/migrations/0019_account_activation.sql"];
 check("previous release does not already contain the new migrations", !files.some((f) => NEW.some((n) => f.endsWith(n.split("/").pop()))));
 
 // 2. fixture
@@ -70,11 +70,12 @@ check("primary keys of legacy tables unchanged", pk("manual_labels") === "projec
 for (const t of ["ai_proposals", "h2_decisions", "bulk_accept_batches", "ai_exposures", "al_selections", "reannotations", "project_deletions"]) check(`new table ${t} exists and starts empty`, rows(`SELECT COUNT(*) n FROM ${t}`)[0].n === 0);
 check("existing projects are flagged legacy (provenance_schema NULL), not silently upgraded", rows("SELECT COUNT(*) n FROM projects WHERE provenance_schema IS NOT NULL")[0].n === 0);
 check("no historical record was reinterpreted as an H2 / bulk acceptance", rows("SELECT COUNT(*) n FROM h2_decisions")[0].n === 0 && rows("SELECT COUNT(*) n FROM bulk_accept_batches")[0].n === 0);
-check("existing accounts start without a password (set at their first sign-in)", rows("SELECT COUNT(*) n FROM users WHERE password_hash IS NOT NULL OR password_set_at IS NOT NULL")[0].n === 0);
+check("existing accounts start without a password and are not demonstration accounts", rows("SELECT COUNT(*) n FROM users WHERE password_hash IS NOT NULL OR password_set_at IS NOT NULL OR demo<>0")[0].n === 0);
+check("activation codes start empty", rows("SELECT COUNT(*) n FROM account_activations")[0].n === 0);
 
 // 5. run the Worker on the migrated copy and look at it through the API
 const port = process.env.MIG_PORT ?? "8797";
-const dev = spawn("npx", ["wrangler", "dev", "--local", "--port", port, "--persist-to", dir, "--var", "AUTH_COOKIE_SECRET:migration-test-secret", "--var", "LLM_FORCE_MOCK:true"], { stdio: ["ignore", "pipe", "pipe"], detached: true });
+const dev = spawn("npx", ["wrangler", "dev", "--local", "--port", port, "--persist-to", dir, "--var", "AUTH_COOKIE_SECRET:migration-test-secret", "--var", "LLM_FORCE_MOCK:true", "--var", "OPERATOR_TOKEN:migration-test-secret-phrase"], { stdio: ["ignore", "pipe", "pipe"], detached: true });
 let log = ""; dev.stdout.on("data", (d) => (log += d)); dev.stderr.on("data", (d) => (log += d));
 const stop = () => { try { process.kill(-dev.pid, "SIGTERM"); } catch { /* gone */ } };
 try {
@@ -82,11 +83,15 @@ try {
   for (let i = 0; i < 120 && !ready; i++) { try { ready = (await fetch(`http://localhost:${port}/api/health`)).ok; } catch { /* wait */ } if (!ready) await new Promise((r) => setTimeout(r, 500)); }
   check("Worker starts against the migrated legacy database", ready, ready ? "" : log.slice(-500));
   const API = `http://localhost:${port}`;
-  const login = async (email, password = `migration-pw-${email}`) => { const r = await fetch(`${API}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password }) }); return { cookie: (r.headers.get("set-cookie") ?? "").split(";")[0], status: r.status }; };
+  const login = async (email, password = `migration-pw-${email}`, activation) => { const r = await fetch(`${API}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password, ...(activation ? { activation_token: activation } : {}) }) }); return { cookie: (r.headers.get("set-cookie") ?? "").split(";")[0], status: r.status, json: await r.json().catch(() => null) }; };
+  const activate = async (email) => { const r = await fetch(`${API}/api/operator/activations`, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer migration-test-secret-phrase" }, body: JSON.stringify({ email, purpose: "activate" }) }); const j = await r.json(); if (!r.ok) throw new Error(`activation ${r.status} ${JSON.stringify(j)}`); return j.activation_token; };
   const call = async (u, path, method = "GET", body) => { const r = await fetch(`${API}${path}`, { method, headers: { cookie: u.cookie, "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined }); const t = await r.text(); let j = null; try { j = JSON.parse(t); } catch { /* text */ } return { status: r.status, text: t, json: j }; };
-  const owner = await login("legacy.owner@example.org"); const coderA = await login("legacy.a@example.org");
-  check("legacy owner can log in with their existing identity (no duplicate user)", owner.status === 200 && rows("SELECT COUNT(*) n FROM users WHERE email='legacy.owner@example.org'")[0].n === 1);
-  check("the first sign-in sets the legacy account's password; a different password is then rejected", rows("SELECT COUNT(*) n FROM users WHERE email='legacy.owner@example.org' AND password_hash LIKE 'pbkdf2-sha256$%'")[0].n === 1 && (await login("legacy.owner@example.org", "a-different-password")).status === 401);
+  const bare = await login("legacy.owner@example.org");
+  check("knowing a legacy owner's e-mail does not claim the account or set a password", bare.status === 401 && bare.json?.error === "activation_required" && rows("SELECT COUNT(*) n FROM users WHERE email='legacy.owner@example.org' AND password_hash IS NULL")[0].n === 1);
+  const owner = await login("legacy.owner@example.org", `migration-pw-legacy.owner@example.org`, await activate("legacy.owner@example.org"));
+  const coderA = await login("legacy.a@example.org", `migration-pw-legacy.a@example.org`, await activate("legacy.a@example.org"));
+  check("a legacy owner activates with an operator code and stays one user, with both projects", owner.status === 200 && rows("SELECT COUNT(*) n FROM users WHERE email='legacy.owner@example.org'")[0].n === 1);
+  check("after activation a different password is rejected and the original password hash remains", rows("SELECT COUNT(*) n FROM users WHERE email='legacy.owner@example.org' AND password_hash LIKE 'pbkdf2-sha256$%'")[0].n === 1 && (await login("legacy.owner@example.org", "a-different-password")).status === 401);
   const list = await call(owner, "/api/projects");
   check("legacy projects are listed", list.status === 200 && JSON.stringify(list.json).includes("prj_legacy_1") && JSON.stringify(list.json).includes("prj_legacy_2"));
   const items = await call(owner, "/api/projects/prj_legacy_1/data-items?limit=100");

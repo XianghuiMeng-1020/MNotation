@@ -34,7 +34,7 @@ function startWorker() {
   const dir = mkdtempSync(join(tmpdir(), "mnotation-demo-"));
   const m = spawnSync("npx", ["wrangler", "d1", "migrations", "apply", "mnotation_db", "--local", "--persist-to", dir], { cwd: ROOT, stdio: "ignore", env: { ...process.env, CI: "1" } });
   if (m.status !== 0) throw new Error("migrations failed");
-  const dev = spawn("npx", ["wrangler", "dev", "--local", "--port", String(PORT), "--persist-to", dir, "--var", "AUTH_COOKIE_SECRET:full-context-demo", "--var", "LLM_FORCE_MOCK:true"], { cwd: ROOT, stdio: "ignore", detached: true });
+  const dev = spawn("npx", ["wrangler", "dev", "--local", "--port", String(PORT), "--persist-to", dir, "--var", "AUTH_COOKIE_SECRET:full-context-demo", "--var", "LLM_FORCE_MOCK:true", "--var", "REVIEWER_DEMO:true"], { cwd: ROOT, stdio: "ignore", detached: true });
   return { dir, stop: () => { try { process.kill(-dev.pid, "SIGTERM"); } catch { /* gone */ } spawnSync("sleep", ["1"]); try { process.kill(-dev.pid, "SIGKILL"); } catch { /* gone */ } rmSync(dir, { recursive: true, force: true }); } };
 }
 

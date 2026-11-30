@@ -7,7 +7,8 @@ import { createProject, getActiveScheme, assertProjectMember } from "./db";
 import { chunkData } from "./chunker";
 import { getDocumentContext } from "./documentContext";
 import { parseImport, base64ToBytes, bytesToBase64, sanitizeFilename, MAX_UPLOAD_BYTES, type ImportIssue } from "./importer";
-import { pingLlm, suggestCodebookFromSamples } from "./llm";
+import { pingLlm, suggestCodebookFromSamples, userIsDemo } from "./llm";
+import { activationWouldMatch, consumeActivation, issueActivation, timingSafeEqual } from "./activation";
 import { registerReannotationRoutes } from "./reannotation";
 import { registerPhase2Routes, isPhase2Open } from "./phase2";
 import { agreementHints, buildIrrSummary } from "./irr";
@@ -233,15 +234,26 @@ async function recordLoginFailure(env: Env, key: string) {
   ).bind(key, now, now, LOGIN_FAIL_WINDOW_MS, now, LOGIN_FAIL_WINDOW_MS, now).run();
 }
 
+type AccountRow = { user_id: string; email: string; password_hash: string | null; password_set_at: string | null; demo: number };
+
+function sessionResponse(cookieVal: string, secureCookie: string, body: unknown) {
+  const headers = new Headers();
+  headers.set("Set-Cookie", `mnotation_user=${cookieVal}; Path=/; HttpOnly; ${secureCookie}; Max-Age=604800`);
+  headers.set("Content-Type", "application/json");
+  return new Response(JSON.stringify(body), { status: 200, headers });
+}
+
 /**
- * E-mail + password sign-in. An account without a password (new, invited, or created before passwords existed)
- * gets the password supplied at its first sign-in; afterwards that password is required. Failed attempts are limited per e-mail.
+ * E-mail + password sign-in.
+ * An account that already has a password needs that password.
+ * An account that does not (an invitation, or any account created before activation existed) needs a single-use
+ * activation code bound to that account. Knowing the e-mail address is not enough, and no account row is created
+ * by a failed attempt. The reviewer-demonstration switch is the only exception, and only for an e-mail that has
+ * no account row at all; that account is marked demo and cannot call a paid model.
  */
 app.post("/api/auth/login", async (c) => {
-  if (!c.env.AUTH_COOKIE_SECRET) {
-    return json(c, { error: "auth_unavailable" }, 503);
-  }
-  const body = await readJsonBody<{ email?: string; name?: string; password?: unknown }>(c);
+  if (!c.env.AUTH_COOKIE_SECRET) return json(c, { error: "auth_unavailable" }, 503);
+  const body = await readJsonBody<{ email?: string; name?: string; password?: unknown; activation_token?: unknown }>(c);
   if (!body) return json(c, { error: "invalid_json" }, 400);
   if (!body.email) return json(c, { error: "email required" }, 400);
   const email = body.email.trim().toLowerCase();
@@ -249,6 +261,7 @@ app.post("/api/auth/login", async (c) => {
   const password = typeof body.password === "string" ? body.password : "";
   if (!password) return json(c, { error: "password_required", message: "Enter your password." }, 400);
   if (password.length > PASSWORD_MAX_LENGTH) return json(c, { error: "password_too_long", message: `Passwords are limited to ${PASSWORD_MAX_LENGTH} characters.` }, 400);
+  const token = typeof body.activation_token === "string" ? body.activation_token.trim() : "";
   const failKey = `loginfail:${email}`;
   if ((await recentLoginFailures(c.env, failKey)) >= LOGIN_FAIL_MAX) {
     return json(c, { error: "too_many_attempts", message: "Too many failed sign-in attempts for this e-mail. Try again in 15 minutes." }, 429);
@@ -257,36 +270,116 @@ app.post("/api/auth/login", async (c) => {
     await recordLoginFailure(c.env, failKey);
     return json(c, { error: "invalid_credentials", message: "E-mail or password is incorrect." }, 401);
   };
+  const activationRequired = async () => {
+    await recordLoginFailure(c.env, failKey);
+    return json(c, { error: "activation_required", message: "An activation code is required before a password can be set for this sign-in. The code comes from the person who invited you or from the site operator." }, 401);
+  };
   const displayName = body.name ?? email.split("@")[0];
-
-  // a user pre-created by a project invite has user_id "email:<addr>"
-  type Account = { user_id: string; password_hash: string | null; password_set_at: string | null };
-  const readAccount = () => c.env.DB.prepare("SELECT user_id, password_hash, password_set_at FROM users WHERE email=? LIMIT 1").bind(email).first<Account>();
+  const readAccount = () => c.env.DB.prepare("SELECT user_id, email, password_hash, password_set_at, demo FROM users WHERE email=? LIMIT 1").bind(email).first<AccountRow>();
   let account = await readAccount();
   let passwordSet = false;
-  if (!account?.password_hash) {
-    if (password.length < PASSWORD_MIN_LENGTH) return json(c, { error: "password_too_short", message: `Choose a password of at least ${PASSWORD_MIN_LENGTH} characters for your first sign-in.` }, 400);
-    const userId = account?.user_id ?? email;
-    await c.env.DB.prepare("INSERT INTO users(user_id, email, display_name, created_at, last_active_at) VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO NOTHING")
+
+  if (account?.password_hash) {
+    if (!(await verifyPassword(password, account.password_hash))) return invalid();
+  } else if (c.env.REVIEWER_DEMO === "true" && !account && !token) {
+    if (password.length < PASSWORD_MIN_LENGTH) return json(c, { error: "password_too_short", message: `Choose a password of at least ${PASSWORD_MIN_LENGTH} characters.` }, 400);
+    const userId = email;
+    await c.env.DB.prepare("INSERT INTO users(user_id, email, display_name, created_at, last_active_at, demo) VALUES(?,?,?,?,?,1) ON CONFLICT(user_id) DO NOTHING")
       .bind(userId, email, displayName, nowIso(), nowIso()).run();
     const claimed = await c.env.DB.prepare("UPDATE users SET password_hash=?, password_set_at=? WHERE user_id=? AND password_hash IS NULL")
       .bind(await hashPassword(password, passwordIterations(c.env)), nowIso(), userId).run();
     passwordSet = (claimed.meta?.changes ?? 0) > 0;
     account = await readAccount();
     if (!account?.password_hash) return json(c, { error: "internal_error" }, 500);
+    if (!passwordSet && !(await verifyPassword(password, account.password_hash))) return invalid();
+  } else {
+    if (password.length < PASSWORD_MIN_LENGTH) {
+      if (await activationWouldMatch(c.env, email, token, "activate")) {
+        return json(c, { error: "password_too_short", message: `Choose a password of at least ${PASSWORD_MIN_LENGTH} characters.` }, 400);
+      }
+      return activationRequired();
+    }
+    const consumed = await consumeActivation(c.env, email, token, "activate");
+    if (!consumed.ok) return activationRequired();
+    const claimed = await c.env.DB.prepare("UPDATE users SET password_hash=?, password_set_at=? WHERE user_id=? AND email=? AND password_hash IS NULL")
+      .bind(await hashPassword(password, passwordIterations(c.env)), nowIso(), consumed.user_id, email).run();
+    account = await c.env.DB.prepare("SELECT user_id, email, password_hash, password_set_at, demo FROM users WHERE user_id=?").bind(consumed.user_id).first<AccountRow>();
+    if ((claimed.meta?.changes ?? 0) !== 1) {
+      if (!account?.password_hash || !(await verifyPassword(password, account.password_hash))) {
+        return json(c, { error: "already_activated", message: "This account already has a password. Sign in with it, or ask the operator for a password-reset code." }, 409);
+      }
+    } else {
+      passwordSet = true;
+    }
+    if (!account?.password_hash) return json(c, { error: "internal_error" }, 500);
   }
-  // also covers a concurrent first sign-in that set a different password first
-  if (!passwordSet && !(await verifyPassword(password, account.password_hash!))) return invalid();
+
   await c.env.DB.prepare("DELETE FROM api_rate_buckets WHERE bucket_key=?").bind(failKey).run();
   await c.env.DB.prepare("UPDATE users SET display_name=CASE WHEN COALESCE(display_name,'')='' THEN ? ELSE display_name END, last_active_at=? WHERE user_id=?")
     .bind(displayName, nowIso(), account.user_id).run();
+  const cookieVal = await createSessionCookieValue({ email, name: displayName, userId: account.user_id, pv: account.password_set_at! }, c.env);
+  return sessionResponse(cookieVal, cookieSite(c.req.url), { ok: true, user: { userId: account.user_id, email, displayName }, password_set: passwordSet });
+});
 
-  const userId = account.user_id;
-  const cookieVal = await createSessionCookieValue({ email, name: displayName, userId, pv: account.password_set_at! }, c.env);
-  const headers = new Headers();
-  headers.set("Set-Cookie", `mnotation_user=${cookieVal}; Path=/; HttpOnly; ${cookieSite(c.req.url)}; Max-Age=604800`);
-  headers.set("Content-Type", "application/json");
-  return new Response(JSON.stringify({ ok: true, user: { userId, email, displayName }, password_set: passwordSet }), { status: 200, headers });
+/** Replace the password of an account that already has one. The code is single-use and does not create or claim an account. */
+app.post("/api/auth/password-reset", async (c) => {
+  if (!c.env.AUTH_COOKIE_SECRET) return json(c, { error: "auth_unavailable" }, 503);
+  const body = await readJsonBody<{ email?: string; password?: unknown; activation_token?: unknown }>(c);
+  if (!body) return json(c, { error: "invalid_json" }, 400);
+  const email = String(body.email ?? "").trim().toLowerCase();
+  const password = typeof body.password === "string" ? body.password : "";
+  const token = typeof body.activation_token === "string" ? body.activation_token.trim() : "";
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json(c, { error: "invalid_email", message: "Enter a valid e-mail address." }, 400);
+  if (password.length > PASSWORD_MAX_LENGTH) return json(c, { error: "password_too_long", message: `Passwords are limited to ${PASSWORD_MAX_LENGTH} characters.` }, 400);
+  const failKey = `loginfail:${email}`;
+  if ((await recentLoginFailures(c.env, failKey)) >= LOGIN_FAIL_MAX) {
+    return json(c, { error: "too_many_attempts", message: "Too many failed attempts for this e-mail. Try again in 15 minutes." }, 429);
+  }
+  const rejected = async () => {
+    await recordLoginFailure(c.env, failKey);
+    return json(c, { error: "reset_rejected", message: "The password was not changed. Check the e-mail address and the reset code." }, 401);
+  };
+  if (password.length < PASSWORD_MIN_LENGTH) {
+    if (await activationWouldMatch(c.env, email, token, "reset")) return json(c, { error: "password_too_short", message: `Choose a password of at least ${PASSWORD_MIN_LENGTH} characters.` }, 400);
+    return rejected();
+  }
+  const consumed = await consumeActivation(c.env, email, token, "reset");
+  if (!consumed.ok) return rejected();
+  const changed = await c.env.DB.prepare("UPDATE users SET password_hash=?, password_set_at=? WHERE user_id=? AND email=? AND password_hash IS NOT NULL")
+    .bind(await hashPassword(password, passwordIterations(c.env)), nowIso(), consumed.user_id, email).run();
+  if ((changed.meta?.changes ?? 0) !== 1) return rejected();
+  await c.env.DB.prepare("DELETE FROM api_rate_buckets WHERE bucket_key=?").bind(failKey).run();
+  return json(c, { ok: true });
+});
+
+/**
+ * Operator-issued activation or reset code. The plaintext code is returned once; only its hash is stored.
+ * Hidden (404) unless OPERATOR_TOKEN is configured. Does not return anything about the account except the address that was requested.
+ */
+app.post("/api/operator/activations", async (c) => {
+  const expected = c.env.OPERATOR_TOKEN ?? "";
+  if (!expected) return json(c, { error: "not_found" }, 404);
+  const presented = (c.req.header("authorization") ?? "").replace(/^Bearer\s+/i, "");
+  if (!(await timingSafeEqual(presented, expected))) return json(c, { error: "unauthorized" }, 401);
+  const body = await readJsonBody<{ email?: string; purpose?: string; ttl_seconds?: number; demo?: boolean }>(c);
+  if (!body) return json(c, { error: "invalid_json" }, 400);
+  const email = String(body.email ?? "").trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json(c, { error: "invalid_email" }, 400);
+  const purpose = body.purpose === "reset" ? "reset" : "activate";
+  let account = await c.env.DB.prepare("SELECT user_id, password_hash FROM users WHERE email=? LIMIT 1").bind(email).first<{ user_id: string; password_hash: string | null }>();
+  if (purpose === "reset") {
+    if (!account?.password_hash) return json(c, { error: "reset_unavailable", message: "A reset code can only be issued for an account that already has a password. Issue an activation code instead." }, 400);
+  } else if (account?.password_hash) {
+    return json(c, { error: "already_activated", message: "This account already has a password." }, 409);
+  } else if (!account) {
+    const userId = await ensureUserForEmail(c.env, email);
+    account = { user_id: userId, password_hash: null };
+  }
+  if (body.demo === true && purpose === "activate") {
+    await c.env.DB.prepare("UPDATE users SET demo=1 WHERE user_id=? AND password_hash IS NULL").bind(account.user_id).run();
+  }
+  const issued = await issueActivation(c.env, account.user_id, email, purpose, Number(body.ttl_seconds));
+  return json(c, { email, purpose, activation_token: issued.token, activation_expires_at: issued.expires_at });
 });
 
 app.use("/api/*", requireAuth);
@@ -344,6 +437,14 @@ app.post("/api/auth/logout", async (c) => {
 registerReannotationRoutes(app, { getMemberRole, appendAudit });
 registerPhase2Routes(app, { getMemberRole, consumeCustomPromptQuota, appendAudit });
 
+/** A passwordless account (invitation, or an account that has never set a password) gets a fresh single-use code. An account that already has a password gets nothing. */
+async function activationForPasswordless(env: Env, userId: string, email: string): Promise<{ activation_token: string; activation_expires_at: string } | Record<string, never>> {
+  const row = await env.DB.prepare("SELECT password_hash FROM users WHERE user_id=?").bind(userId).first<{ password_hash: string | null }>();
+  if (row?.password_hash) return {};
+  const issued = await issueActivation(env, userId, email, "activate");
+  return { activation_token: issued.token, activation_expires_at: issued.expires_at };
+}
+
 /** Find the user row for an email (users.email is UNIQUE), creating a placeholder `email:<addr>` row if needed. */
 async function ensureUserForEmail(env: Env, rawEmail: string): Promise<string> {
   const email = String(rawEmail).trim().toLowerCase();
@@ -366,13 +467,16 @@ app.post("/api/projects", async (c) => {
   }
   const projectId = await createProject(c.env, body, user.userId);
   const emails: string[] = Array.isArray(body.invite_emails) ? body.invite_emails : [];
-  for (const email of emails.slice(0, 9)) {
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email).trim())) continue;
+  const invitations: Array<{ email: string; activation_token?: string; activation_expires_at?: string }> = [];
+  for (const raw of emails.slice(0, 9)) {
+    const email = String(raw).trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) continue;
     const inviteeId = await ensureUserForEmail(c.env, email);
     await c.env.DB.prepare("INSERT INTO project_members(project_id,user_id,role,joined_at) VALUES(?,?,?,?) ON CONFLICT(project_id,user_id) DO NOTHING")
       .bind(projectId, inviteeId, "coder", nowIso()).run();
+    invitations.push({ email, ...(await activationForPasswordless(c.env, inviteeId, email)) });
   }
-  return json(c, { project_id: projectId });
+  return json(c, { project_id: projectId, invitations });
 });
 
 app.get("/api/projects", async (c) => {
@@ -493,7 +597,7 @@ app.post("/api/projects/:id/members", async (c) => {
   // Notify existing members
   const existing = await c.env.DB.prepare("SELECT user_id FROM project_members WHERE project_id=? AND user_id!=?").bind(projectId, userId).all<{ user_id: string }>();
   c.executionCtx.waitUntil(notifyMemberJoined(c.env, projectId, email, (existing.results ?? []).map((m) => m.user_id)));
-  return json(c, { ok: true, user_id: userId });
+  return json(c, { ok: true, user_id: userId, ...(await activationForPasswordless(c.env, userId, email)) });
 });
 
 app.delete("/api/projects/:id/members/:userId", async (c) => {
@@ -983,10 +1087,11 @@ app.post("/api/projects/:id/ai/suggest-codebook", async (c) => {
   const rows = await c.env.DB.prepare("SELECT content_text FROM data_items WHERE project_id=? ORDER BY ordering LIMIT ?").bind(projectId, limit).all<{ content_text: string }>();
   const samples = (rows.results ?? []).map((r) => r.content_text).filter(Boolean);
   if (samples.length === 0) return json(c, { error: "no_data_items" }, 400);
-  const suggested = await suggestCodebookFromSamples(c.env, samples.slice(0, 12));
+  const demoCaller = await userIsDemo(c.env, getUser(c).userId);
+  const suggested = await suggestCodebookFromSamples(c.env, samples.slice(0, 12), { forceMock: demoCaller });
   if (!suggested.raw) {
-    const message = c.env.LLM_FORCE_MOCK === "true"
-      ? "This deployment runs in demonstration mode (LLM_FORCE_MOCK) and does not contact language-model providers."
+    const message = c.env.LLM_FORCE_MOCK === "true" || demoCaller
+      ? "This deployment runs in demonstration mode and does not contact language-model providers."
       : "No language-model provider answered. Configure a provider key (see docs/DEPLOYMENT.md) and try again.";
     return json(c, { error: "llm_unavailable", message }, 503);
   }

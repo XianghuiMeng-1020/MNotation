@@ -52,8 +52,8 @@ The guarantee is **session-wide**, not only per unit: after a participant's firs
 `h1_before_phase2_open` additionally states whether H1 preceded the moment the owner opened Phase 2.
 
 ## Legacy projects and historical workshop records
-Migrations 0015–0017 only **add** tables, triggers, an index and nullable columns. They do not rewrite existing rows.
-Existing data (including the historical Hong Kong and Beijing workshop records) is untouched; `scripts/migration-safety.mjs` applies the migrations to a fixture of the real v1.0 schema and checks row hashes before/after (93 checks), including that legacy units are not turned into document units.
+Migrations 0015–0019 only **add** tables, triggers, an index and nullable columns (0019 adds `users.demo`, default 0, and the activation-code table). They do not rewrite existing rows.
+Existing data (including the historical Hong Kong and Beijing workshop records) is untouched; `scripts/migration-safety.mjs` applies the migrations to a fixture of the real v1.0 schema and checks row hashes before and after, including that legacy units are not turned into document units and that a legacy account cannot be claimed by its e-mail address alone.
 Legacy projects export with `legacy_project = true` and `h1_independence = unverified_legacy`; `table=legacy` exports the pre-existing LLM labels separately and labels them as legacy.
 
 ## Deletion lifecycle

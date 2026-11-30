@@ -112,7 +112,8 @@ async function reqBlob(path: string, init?: RequestInit) {
 }
 
 export const api = {
-  login: (email: string, password: string, name?: string) => req("/api/auth/login", { method: "POST", body: JSON.stringify({ email, password, name }) }),
+  login: (email: string, password: string, name?: string, activationToken?: string) => req("/api/auth/login", { method: "POST", body: JSON.stringify({ email, password, name, ...(activationToken ? { activation_token: activationToken } : {}) }) }),
+  resetPassword: (email: string, activationToken: string, password: string) => req("/api/auth/password-reset", { method: "POST", body: JSON.stringify({ email, activation_token: activationToken, password }) }),
   me: () => req("/api/auth/me"),
   logout: () => req("/api/auth/logout", { method: "POST" }),
 

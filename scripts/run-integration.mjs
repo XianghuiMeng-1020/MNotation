@@ -35,6 +35,8 @@ const dev = spawn("npx", [
   "--var", "GIT_SHA:integration-test-commit",
   // Present so the tests can show that survey import never falls back to a deployment-wide token.
   "--var", "QUALTRICS_API_TOKEN:deployment-token-must-not-be-used",
+  "--var", "OPERATOR_TOKEN:integration-operator-token",
+  "--var", "ALLOW_SHORT_ACTIVATION:true",
   ...(process.env.IT_VARS ? process.env.IT_VARS.split(" ").flatMap((v) => ["--var", v]) : [])
 ], { stdio: ["ignore", "pipe", "pipe"], detached: true });
 let log = "";

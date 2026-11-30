@@ -4,11 +4,17 @@
  * no stored cookies, no developer configuration, synthetic data only, one isolated project that is deleted at the end.
  *
  *   node scripts/hosted-smoke.mjs --web https://mnotation.pages.dev [--api <url>] [--expect-commit <sha>] [--out report.json] [--keep]
+ *   node scripts/hosted-smoke.mjs --staging --web https://staging.mnotation.pages.dev --worker https://<staging-worker> --expect-commit <sha>
  *
  *   --web            the public web app (pages are fetched from here; API calls go through its /api proxy unless --api is given)
- *   --api            call the API directly (e.g. the staging Worker https://mnotation-api-staging.<account>.workers.dev)
+ *   --api            call the API directly. Refused together with --staging: a direct Worker call does not prove the frontend is connected.
+ *   --staging        API calls go only through --web /api. Also requires --worker and --expect-commit, and both health responses must report that commit.
+ *   --worker         the staging Worker, used only for its /api/health commit. Not used for the smoke actions.
  *   --expect-commit  fail unless /api/health reports this commit (deploy.yml passes GIT_SHA to the Worker)
  *   --keep           do not delete the test project afterwards
+ *
+ * A deployment without REVIEWER_DEMO rejects a brand-new e-mail. Set OPERATOR_TOKEN in the environment; the script then
+ * asks that deployment's operator route for a one-time activation code. The token is not printed.
  *
  * Load: 3 synthetic accounts (mnotation-smoke+<run>-…@example.org, random passwords, never printed), 15 example sentences,
  * about 40 mock-provider proposals. The demo provider is used, so no model key is needed and no provider cost arises.
@@ -24,9 +30,16 @@ import { fileURLToPath } from "node:url";
 
 const arg = (name) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
 const WEB = (arg("--web") ?? "").replace(/\/$/, "");
-if (!WEB) { console.error("usage: node scripts/hosted-smoke.mjs --web <url> [--api <url>] [--expect-commit <sha>] [--out report.json] [--keep]"); process.exit(2); }
-const API = (arg("--api") ?? WEB).replace(/\/$/, "");
+const staging = process.argv.includes("--staging");
+const workerArg = (arg("--worker") ?? "").replace(/\/$/, "");
 const expectCommit = arg("--expect-commit");
+if (!WEB || (staging && (arg("--api") || !workerArg || !expectCommit))) {
+  console.error("usage: node scripts/hosted-smoke.mjs --web <url> [--api <url>] [--expect-commit <sha>] [--out report.json] [--keep]");
+  console.error("       node scripts/hosted-smoke.mjs --staging --web <staging-pages-url> --worker <staging-worker-url> --expect-commit <sha>");
+  if (staging && arg("--api")) console.error("--staging refuses --api: the smoke must use the frontend's same-origin /api proxy");
+  process.exit(2);
+}
+const API = (staging ? WEB : (arg("--api") ?? WEB)).replace(/\/$/, "");
 const outFile = arg("--out");
 const keep = process.argv.includes("--keep");
 // through the site's own proxy the API sees the site as Origin, like a browser; direct --api calls are a non-browser client
@@ -53,7 +66,20 @@ class Account {
   get(p) { return this.call("GET", p); }
   post(p, b = {}) { return this.call("POST", p, b); }
   async login() {
-    const r = await fetch(`${API}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json", ...ORIGIN }, body: JSON.stringify({ email: this.email, password: this.password }) });
+    const send = (token) => fetch(`${API}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json", ...ORIGIN }, body: JSON.stringify({ email: this.email, password: this.password, ...(token ? { activation_token: token } : {}) }) });
+    let r = await send();
+    if (r.status === 401) {
+      const body = await r.json().catch(() => null);
+      const operator = process.env.OPERATOR_TOKEN;
+      if (body?.error === "activation_required" && operator) {
+        const issued = await fetch(`${API}/api/operator/activations`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${operator}`, ...ORIGIN }, body: JSON.stringify({ email: this.email, purpose: "activate" }) });
+        const j = await issued.json().catch(() => null);
+        if (!issued.ok || !j?.activation_token) return issued.status;
+        r = await send(j.activation_token);
+      } else {
+        return r.status;
+      }
+    }
     this.cookie = (r.headers.get("set-cookie") ?? "").split(";")[0];
     return r.status;
   }
@@ -79,15 +105,22 @@ try {
     bundle += js;
     for (const m of js.matchAll(/assets\/[\w.-]+\.js/g)) if (!seen.has(m[0])) queue.push(m[0]);
   }
-  check(1, "deployed web build has the password sign-in", bundle.includes("login-password"), `${seen.size} script(s)`);
+  check(1, "deployed web build has the password sign-in and the activation-code field", bundle.includes("login-password") && bundle.includes("login-activation"), `${seen.size} script(s)`);
   const health = await (await fetch(`${API}/api/health`)).json().catch(() => ({}));
   check(1, "API healthy", health.status === "ok");
-  if (expectCommit) check(1, "API reports the expected commit", health.commit && expectCommit.startsWith(health.commit.slice(0, 7)) && health.commit.startsWith(expectCommit.slice(0, 7)), `reported ${health.commit ?? "none"}`);
+  if (expectCommit && !staging) check(1, "API reports the expected commit", health.commit && expectCommit.startsWith(health.commit.slice(0, 7)) && health.commit.startsWith(expectCommit.slice(0, 7)), `reported ${health.commit ?? "none"}`);
+  if (staging) {
+    const direct = await (await fetch(`${workerArg}/api/health`)).json().catch(() => ({}));
+    const same = health.commit && direct.commit === health.commit && expectCommit.startsWith(health.commit.slice(0, 7)) && health.commit.startsWith(expectCommit.slice(0, 7));
+    check(1, "staging frontend proxy and staging Worker both report the expected commit", same, `proxy ${health.commit ?? "none"}, worker ${direct.commit ?? "none"}`);
+    const v1 = await fetch(`${API}/api/session/start`, { method: "POST", headers: { "content-type": "application/json", ...ORIGIN }, body: "{}" });
+    check(1, "staging does not forward the historical V1 backend", v1.status === 410, `HTTP ${v1.status}`);
+  }
   const forged = `${Buffer.from('{"alg":"none"}').toString("base64url")}.${Buffer.from(JSON.stringify({ email: owner.email })).toString("base64url")}.`;
   const fr = await fetch(`${API}/api/auth/me`, { headers: { "cf-access-jwt-assertion": forged, ...ORIGIN } });
   check(1, "a forged Cloudflare Access header is not an identity", fr.status === 401, `HTTP ${fr.status}`);
 
-  // 2. create a project (first sign-in sets the password; a wrong one is then refused)
+  // 2. create a project (sign-in sets the password for a new demonstration account, or uses an operator code; a wrong password is then refused)
   check(2, "owner first sign-in", (await owner.login()) === 200 && owner.cookie);
   const wrong = await fetch(`${API}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json", ...ORIGIN }, body: JSON.stringify({ email: owner.email, password: "definitely-not-it-123" }) });
   check(2, "wrong password refused", wrong.status === 401, `HTTP ${wrong.status}`);
@@ -122,7 +155,7 @@ try {
   for (const c of [coderA, coderB]) check(6, `coder ${c === coderA ? "A" : "B"} invited`, (await owner.post(`${base}/members`, { email: c.email, role: "coder" })).status === 200);
   check(6, "assignments generated", (await owner.post(`${base}/assignments/generate`)).status === 200);
 
-  // 7. participants join (their first sign-in sets their password)
+  // 7. participants join (each signs in on this deployment's allowed path)
   for (const c of [coderA, coderB]) check(7, `coder ${c === coderA ? "A" : "B"} signs in`, (await c.login()) === 200 && c.cookie);
 
   // 8. Phase 1, with the AI hidden

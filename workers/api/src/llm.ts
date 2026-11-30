@@ -136,6 +136,20 @@ async function chat(base: string, apiKey: string | undefined, model: string, inp
  * Qwen, OpenAI). There is no silent fallback to a fabricated label: unconfigured or failing providers
  * raise LlmError so callers can report it.
  */
+/**
+ * A reviewer-demonstration account, a project in demonstration mode, or a deployment that forces the mock
+ * never calls a paid provider. The rule lives in one place so the three call sites cannot drift apart.
+ */
+export function callerMustUseMock(env: Pick<Env, "LLM_FORCE_MOCK">, opts: { projectProvider: "mock" | "live"; demo: boolean }): boolean {
+  return opts.projectProvider === "mock" || env.LLM_FORCE_MOCK === "true" || opts.demo;
+}
+
+/** Reviewer-demonstration accounts must not be able to spend a deployment-wide provider key, whatever the project setting says. */
+export async function userIsDemo(env: Env, userId: string): Promise<boolean> {
+  const row = await env.DB.prepare("SELECT demo FROM users WHERE user_id=?").bind(userId).first<{ demo: number }>();
+  return row?.demo === 1;
+}
+
 export async function runProposal(env: Env, input: RunInput): Promise<LlmRunResult> {
   if (input.mock || env.LLM_FORCE_MOCK === "true") return runMock(input);
   if (env.CUSTOM_LLM_BASE_URL) return chat(env.CUSTOM_LLM_BASE_URL, env.CUSTOM_LLM_API_KEY, env.CUSTOM_LLM_MODEL ?? "llama3", input, "custom");
@@ -145,7 +159,7 @@ export async function runProposal(env: Env, input: RunInput): Promise<LlmRunResu
 }
 
 /** Suggest a codebook from sample texts (JSON array of {code, description}) */
-export async function suggestCodebookFromSamples(env: Env, samples: string[]): Promise<{ raw: string; labels: Array<{ code: string; description: string }> }> {
+export async function suggestCodebookFromSamples(env: Env, samples: string[], opts?: { forceMock?: boolean }): Promise<{ raw: string; labels: Array<{ code: string; description: string }> }> {
   const system =
     "You are a qualitative research assistant. Given short text excerpts from the same corpus, propose a concise coding scheme with 5-12 codes. Output JSON only: {\"labels\":[{\"code\":\"SNAKE_CASE\",\"description\":\"...\"},...]}";
   const user = `Excerpts (numbered):\n${samples.map((s, i) => `${i + 1}. ${s.slice(0, 800)}`).join("\n\n")}`;
@@ -201,7 +215,7 @@ export async function suggestCodebookFromSamples(env: Env, samples: string[]): P
   ];
   let raw = "";
   // Demonstration deployments must not send corpus text to any provider.
-  if (env.LLM_FORCE_MOCK === "true") return { raw, labels: [] };
+  if (env.LLM_FORCE_MOCK === "true" || opts?.forceMock) return { raw, labels: [] };
   for (const fn of tryProviders) {
     try {
       const res = await fn();
