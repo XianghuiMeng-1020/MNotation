@@ -31,17 +31,25 @@ function StatTile({ label, value, valueTestId, accent }: { label: string; value:
   );
 }
 
-/** A labelled horizontal bar out of `max`, used for transition / independence breakdowns where the
- *  exact count must stay in a plain text node (tests read `.toHaveText`) while the bar is decorative. */
-function BreakdownRow({ label, value, max, color, testId }: { label: string; value: number; max: number; color: string; testId?: string }) {
-  const pct = max > 0 ? Math.round((value / max) * 100) : 0;
+/** A labelled horizontal bar showing `value` as a share of `total` (the sum of every category in the
+ *  same breakdown group — e.g. all five transition counts, or all four independence counts). The bar
+ *  width and the small percent label both come from this per-group total, never from the single
+ *  largest category, so "100% of the bar" never misleadingly means "100% of all decisions". When
+ *  `total` is 0 the share is mathematically undefined, so a plain "—" is shown instead of a fabricated
+ *  0%. The exact observed count always stays in its own plain text node (tests read `.toHaveText`)
+ *  so the decorative bar/percent can never affect what is asserted. */
+function BreakdownRow({ label, value, total, color, testId }: { label: string; value: number; total: number; color: string; testId?: string }) {
+  const pct = total > 0 ? Math.round((value / total) * 100) : null;
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 70px 24px", alignItems: "center", gap: 10, padding: "6px 0" }}>
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 70px minmax(56px, auto)", alignItems: "center", gap: 10, padding: "6px 0" }}>
       <span style={{ minWidth: 0, fontSize: 13, color: "var(--color-text-secondary)", overflowWrap: "anywhere" }}>{label}</span>
       <span style={{ height: 8, borderRadius: 4, background: "var(--color-border-solid)", overflow: "hidden" }}>
-        <span style={{ display: "block", height: "100%", width: `${pct}%`, background: color, borderRadius: 4, transition: "width .4s ease" }} />
+        <span style={{ display: "block", height: "100%", width: `${pct ?? 0}%`, background: color, borderRadius: 4, transition: "width .4s ease" }} />
       </span>
-      <strong data-testid={testId} style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{value}</strong>
+      <span style={{ display: "flex", gap: 6, alignItems: "baseline", justifyContent: "flex-end", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+        <strong data-testid={testId} style={{ textAlign: "right" }}>{value}</strong>
+        <span className="muted" style={{ fontSize: 11 }}>{pct == null ? "—" : `${pct}%`}</span>
+      </span>
     </div>
   );
 }
@@ -122,9 +130,10 @@ export function Phase2AdminPage() {
     <label key={k} className="check"><input type="checkbox" checked={Boolean(s?.[k])} onChange={(e) => void setSetting({ [k]: e.target.checked } as any)} data-testid={`set-${k}`} /> {label}</label>
   );
 
-  const maxTransition = dash ? Math.max(1, ...TRANSITIONS.map((k) => Number(dash.transition_counts[k] ?? 0))) : 1;
-  const maxIndependence = dash ? Math.max(1, ...INDEPENDENCE.map((k) => Number(dash.h1_independence_counts[k] ?? 0))) : 1;
-  const kappaClass = (k: any) => (k?.kappa == null ? "" : k.kappa >= 0.6 ? "kappa-good" : k.kappa >= 0.3 ? "kappa-fair" : "kappa-poor");
+  // Denominator for every bar's percent label is the sum of its own group (all 5 transition counts,
+  // or all 4 independence counts), never the single largest category — see BreakdownRow's comment.
+  const totalTransition = dash ? TRANSITIONS.reduce((s, k) => s + Number(dash.transition_counts[k] ?? 0), 0) : 0;
+  const totalIndependence = dash ? INDEPENDENCE.reduce((s, k) => s + Number(dash.h1_independence_counts[k] ?? 0), 0) : 0;
 
   return (
     <div className="page-wide" data-testid="phase2-admin">
@@ -202,6 +211,7 @@ export function Phase2AdminPage() {
         <section className="chart-card" data-testid="dashboard">
           <div className="chart-header">
             <span className="chart-title">{t("adm2.dashboard")}</span>
+            {dash.demo_mode && <span className="chip chip-demo" data-testid="dash-demo-badge">{t("p2.demoBadge")}</span>}
           </div>
 
           <div className="dashboard-grid">
@@ -218,27 +228,32 @@ export function Phase2AdminPage() {
             <StatTile label={t("adm2.dash.bulk")} value={dash.interaction_counts.bulk_accept} valueTestId="dash-bulk" />
           </div>
 
-          <h4 style={{ marginTop: 20 }}>{t("adm2.dash.transitions")}</h4>
+          <h4 style={{ marginTop: 20, marginBottom: 2 }}>{t("adm2.dash.transitions")}</h4>
+          <p className="muted" style={{ marginTop: 0, marginBottom: 8, fontSize: 12 }}>{t("adm2.dash.totalN", { n: totalTransition })}</p>
           <div className="card" style={{ background: "var(--color-surface-hover)" }}>
             {TRANSITIONS.map((k) => (
-              <BreakdownRow key={k} label={t(`adm2.dash.t.${k}`)} value={Number(dash.transition_counts[k] ?? 0)} max={maxTransition} color={TRANSITION_COLOR[k]} />
+              <BreakdownRow key={k} label={t(`adm2.dash.t.${k}`)} value={Number(dash.transition_counts[k] ?? 0)} total={totalTransition} color={TRANSITION_COLOR[k]} />
             ))}
           </div>
 
-          <h4 style={{ marginTop: 20 }}>{t("adm2.dash.independence")}</h4>
+          <h4 style={{ marginTop: 20, marginBottom: 2 }}>{t("adm2.dash.independence")}</h4>
+          <p className="muted" style={{ marginTop: 0, marginBottom: 8, fontSize: 12 }}>{t("adm2.dash.totalN", { n: totalIndependence })}</p>
           <div className="card" style={{ background: "var(--color-surface-hover)" }}>
             {INDEPENDENCE.map((k) => (
-              <BreakdownRow key={k} label={t(`adm2.dash.i.${k}`)} value={Number(dash.h1_independence_counts[k] ?? 0)} max={maxIndependence} color={INDEPENDENCE_COLOR[k]} testId={`indep-${k}`} />
+              <BreakdownRow key={k} label={t(`adm2.dash.i.${k}`)} value={Number(dash.h1_independence_counts[k] ?? 0)} total={totalIndependence} color={INDEPENDENCE_COLOR[k]} testId={`indep-${k}`} />
             ))}
           </div>
 
+          {/* Human–AI agreement is shown with neutral styling on purpose: a higher kappa is not the
+              same thing as "better coding quality", so it must not be color-coded red/yellow/green
+              the way human inter-rater reliability is elsewhere in the app. */}
           <p className="muted" style={{ marginTop: 20 }}>{t("adm2.dash.kappaNote")}</p>
           <div className="dashboard-grid">
             <div className="metric-card">
-              <div className={`metric-value ${kappaClass(dash.h1_vs_ai)}`} style={{ fontSize: 16 }}>{t("adm2.dash.kappaH1", { k: kap(dash.h1_vs_ai), n: dash.h1_vs_ai.n })}</div>
+              <div className="metric-value" style={{ fontSize: 16 }}>{t("adm2.dash.kappaH1", { k: kap(dash.h1_vs_ai), n: dash.h1_vs_ai.n })}</div>
             </div>
             <div className="metric-card">
-              <div className={`metric-value ${kappaClass(dash.h2_vs_ai)}`} style={{ fontSize: 16 }}>{t("adm2.dash.kappaH2", { k: kap(dash.h2_vs_ai), n: dash.h2_vs_ai.n })}</div>
+              <div className="metric-value" style={{ fontSize: 16 }}>{t("adm2.dash.kappaH2", { k: kap(dash.h2_vs_ai), n: dash.h2_vs_ai.n })}</div>
             </div>
           </div>
         </section>

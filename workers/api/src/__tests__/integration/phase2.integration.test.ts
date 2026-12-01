@@ -4,6 +4,15 @@ import { Client, newProject, importFile, uniq, CODES, API } from "./client";
 const STUB = process.env.STUB_BASE ?? "http://localhost:8798";
 const CODE_NAMES = CODES.map((c) => c.code);
 
+// This whole file shares ONE project (`pid`) across every `it()` below, in file order: later tests
+// read dashboard/export state that earlier tests in this same file created (H1 labels, Phase 2 opened,
+// accept/override/bulk decisions, etc.). `beforeAll` only creates the empty project. Running a subset
+// with `vitest -t "<name>"` (e.g. via `npm run test:integration -- -t "..."`) still runs `beforeAll`
+// but skips the other `it()` blocks that would have produced that state, so a filtered run of e.g.
+// "CSV, JSONL and JSON exports agree..." or "participant identifiers are pseudonymous..." sees an
+// empty project and fails for that reason alone — not because of an export defect. Always validate a
+// suspected failure in this file against the full `npm run test:integration` (no `-t`) before concluding
+// anything is actually broken.
 let owner: Client, a: Client, b: Client, outsider: Client;
 let pid: string;
 let itemIds: string[] = [];
