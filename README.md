@@ -10,7 +10,7 @@ Every step is stored with its provenance, so decision traceability, interpretive
 
 ## Hosted reviewer demonstration
 
-**<https://mnotation-demo.pages.dev>** is a public demonstration of release v1.1.0. Open it, register with any e-mail address and a password of at least 10 characters (no invitation or key needed), create a project, choose an example file from `apps/web/public/examples` (the upload step lists them), code in Phase 1, switch the project to Phase 2, review suggestions, open the dashboard and export the provenance records. Follow [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
+**<https://mnotation-demo.pages.dev>** is a public demonstration of release v1.1.1. Open it, register with any e-mail address and a password of at least 10 characters (no invitation or key needed), create a project, choose an example file from `apps/web/public/examples` (the upload step lists them), code in Phase 1, switch the project to Phase 2, review suggestions, open the dashboard and export the provenance records. Follow [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
 
 * The demonstration uses its own database and file store. It holds no research data and cannot reach the research deployment.
 * Its AI suggestions come from a **deterministic mock provider** (badged DEMO); no language-model key is configured or used and no paid service can be called. The suggestions are not model results.
@@ -23,7 +23,7 @@ Requirements: Node.js 20+, npm, Git. Nothing else — no Cloudflare account, no 
 
 ```bash
 git clone https://github.com/XianghuiMeng-1020/MNotation.git && cd MNotation
-git checkout v1.1.0
+git checkout v1.1.1
 npm ci --ignore-scripts && npm rebuild esbuild workerd
 cp .dev.vars.example .dev.vars             # placeholders only
 ```

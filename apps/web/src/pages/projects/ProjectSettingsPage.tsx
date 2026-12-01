@@ -5,7 +5,6 @@ import { FewShotManager } from "../../components/FewShotManager";
 import { TeamManager } from "../../components/TeamManager";
 import { api, ApiError, describeApiError } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { storage } from "../../lib/storage";
 
 type Tab = "general" | "team" | "scheme" | "config" | "prompts" | "al" | "v3" | "danger";
 
@@ -37,7 +36,17 @@ export function ProjectSettingsPage() {
   const [siField, setSiField] = useState("");
   const [siBusy, setSiBusy] = useState(false);
   const [siMsg, setSiMsg] = useState("");
-  const currentUserId = storage.get("userId") ?? "";
+  // The current user's id is never persisted to local storage anywhere in this app (there is no such
+  // write path) — it must come from the server's own authenticated session, the same source every
+  // other "who am I" check in the app already uses (see App.tsx's `api.me()` calls). Resolving it any
+  // other way would either be wrong (storage.get("userId") was always empty) or would require a new,
+  // weaker client-side identity mechanism, which this fix intentionally avoids.
+  const [currentUserId, setCurrentUserId] = useState("");
+  useEffect(() => {
+    let alive = true;
+    api.me().then((r: any) => { if (alive) setCurrentUserId(r?.user?.userId ?? ""); }).catch(() => { if (alive) setCurrentUserId(""); });
+    return () => { alive = false; };
+  }, []);
 
   const load = async () => {
     if (!projectId) return;

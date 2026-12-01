@@ -79,6 +79,80 @@ test("an invited account cannot be claimed with only its e-mail address", async 
   expect(JSON.stringify(await mine.json())).toContain(pid);
 });
 
+test("Team settings: the owner invites a coder in the browser, the coder activates, and non-owners cannot invite or remove", async ({ page, browser }) => {
+  const bad = guards(page);
+  const stamp = Date.now();
+  const ownerEmail = `e2e-team-owner-${stamp}@example.org`;
+  const ownerPassword = "e2e-password-123";
+  const inviteeEmail = `e2e-team-coder-${stamp}@example.org`;
+  const inviteePassword = "invitee-password-1";
+  const outsiderEmail = `e2e-team-out-${stamp}@example.org`;
+
+  await login(page, "team-owner", "en", ownerEmail, ownerPassword);
+  const id = await createProject(page, MODES[0], "team");
+  const projectName = `E2E team ${MODES[0].name}`;
+
+  await page.goto(`/projects/${id}/settings`);
+  await page.getByRole("button", { name: "Team", exact: true }).click();
+  const add = page.getByRole("button", { name: "Add Member" });
+  await expect(add).toBeVisible();
+  await page.getByPlaceholder("user@example.com").fill(inviteeEmail);
+  await add.click();
+  const tokenBox = page.getByTestId("activation-token");
+  await expect(tokenBox).toContainText(inviteeEmail);
+  const token = (await tokenBox.innerText()).trim().slice(inviteeEmail.length).trim();
+  expect(token.length).toBeGreaterThan(20);
+  await expect(page.getByText(inviteeEmail).first()).toBeVisible();
+
+  await page.reload();
+  await page.getByRole("button", { name: "Team", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Add Member" })).toBeVisible();
+  await expect(page.getByText(inviteeEmail).first()).toBeVisible();
+
+  await page.getByTestId("sign-out").click();
+  await page.waitForURL("**/login");
+  await login(page, "team-owner", "en", ownerEmail, ownerPassword);
+  await page.goto(`/projects/${id}/settings`);
+  await page.getByRole("button", { name: "Team", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Add Member" })).toBeVisible();
+
+  const coderCtx = await browser.newContext();
+  const coder = await coderCtx.newPage();
+  const coderBad = guards(coder);
+  await coder.addInitScript(() => localStorage.setItem("labeling_locale", "en"));
+  await coder.goto("/login");
+  await coder.locator("#login-email").fill(inviteeEmail);
+  await coder.locator("#login-password").fill(inviteePassword);
+  await coder.locator("#login-activation").fill(token);
+  await coder.getByRole("button", { name: /→/ }).click();
+  await coder.waitForURL("**/projects");
+  await coder.goto(`/projects/${id}`);
+  await expect(coder.getByRole("heading", { name: projectName })).toBeVisible();
+  await coder.goto(`/projects/${id}/settings`);
+  await coder.getByRole("button", { name: "Team", exact: true }).click();
+  await expect(coder.getByText(inviteeEmail).first()).toBeVisible();
+  await expect(coder.getByRole("button", { name: "Add Member" })).toHaveCount(0);
+  await expect(coder.getByRole("button", { name: "common.remove" })).toHaveCount(0);
+
+  const outCtx = await browser.newContext();
+  const outsider = await outCtx.newPage();
+  await login(outsider, "team-out", "en", outsiderEmail);
+  await outsider.goto(`/projects/${id}/settings`);
+  await outsider.getByRole("button", { name: "Team", exact: true }).click();
+  await expect(outsider.getByRole("button", { name: "Add Member" })).toHaveCount(0);
+  await expect(outsider.getByRole("button", { name: "common.remove" })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "common.remove" }).click();
+  await expect(page.getByText(inviteeEmail)).toHaveCount(0);
+  await coder.goto("/projects");
+  await expect(coder.getByText(projectName)).toHaveCount(0);
+
+  await coderCtx.close();
+  await outCtx.close();
+  expect(bad).toEqual([]);
+  expect(coderBad).toEqual([]);
+});
+
 test("sign-in: the first sign-in sets the password, a wrong password is refused, the right one works", async ({ page, context }) => {
   const email = `e2e-pw-${Date.now()}@example.org`;
   await login(page, "pw", "en", email, "first-password-1");

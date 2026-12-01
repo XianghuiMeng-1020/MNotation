@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1] — 2026-12-01
+### Fixed
+* Team settings never showed the invitation form. The page read the signed-in user id from local storage, which the login flow does not write, so the owner check was always false. The page now uses the authenticated session from `GET /api/auth/me`. Adding and removing members is still enforced on the server; this change does not add a client-side identity or relax that check.
+* The restored facilitator dashboard showed human–AI Cohen's kappa with a red/yellow/green quality scale. Higher agreement with the model is not higher coding quality, so those colours are removed. Transition and Phase-1-independence bars now show each category's share of that group's total, next to the exact count, and show "—" when the total is zero.
+### Changed
+* The facilitator dashboard shows the existing DEMO badge when suggestions come from the deterministic mock provider.
+
 ## [1.1.0] — 2026-11-30
 ### Fixed
 * Re-annotation (ED-AL) settings on the Phase 2 controls page: an edited value could silently revert to its default when the next field was edited before the page had re-drawn (seen once in CI: the run was sent with the default `top_h` and refused). Each edit now updates the latest values; the same applies to the export options.
