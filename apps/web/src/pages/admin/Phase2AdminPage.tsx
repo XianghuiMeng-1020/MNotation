@@ -5,7 +5,46 @@ import { useI18n } from "../../lib/i18n";
 import dataDictionary from "../../../../../docs/DATA_DICTIONARY.md?raw";
 
 const TRANSITIONS = ["initial_agreement_retained", "alignment_after_disagreement", "initial_human_label_retained", "alternative_label_selected", "departure_after_agreement"];
+const TRANSITION_COLOR: Record<string, string> = {
+  initial_agreement_retained: "#10b981",
+  alignment_after_disagreement: "#6366f1",
+  initial_human_label_retained: "#f59e0b",
+  alternative_label_selected: "#8b5cf6",
+  departure_after_agreement: "#ef4444"
+};
 const INDEPENDENCE = ["before_first_ai_exposure", "no_ai_exposure_recorded", "after_first_ai_exposure", "unverified_legacy"];
+const INDEPENDENCE_COLOR: Record<string, string> = {
+  before_first_ai_exposure: "#10b981",
+  no_ai_exposure_recorded: "#94a3b8",
+  after_first_ai_exposure: "#ef4444",
+  unverified_legacy: "#f59e0b"
+};
+
+/** A single number-first stat tile. `valueTestId` is kept on its own bare text node so Playwright's
+ *  toHaveText(exact number) assertions used by the existing regression suite keep matching. */
+function StatTile({ label, value, valueTestId, accent }: { label: string; value: React.ReactNode; valueTestId?: string; accent?: string }) {
+  return (
+    <div className="metric-card" style={accent ? { borderLeft: `3px solid ${accent}` } : undefined}>
+      <div className="metric-label">{label}</div>
+      <div className="metric-value">{valueTestId ? <strong data-testid={valueTestId}>{value}</strong> : value}</div>
+    </div>
+  );
+}
+
+/** A labelled horizontal bar out of `max`, used for transition / independence breakdowns where the
+ *  exact count must stay in a plain text node (tests read `.toHaveText`) while the bar is decorative. */
+function BreakdownRow({ label, value, max, color, testId }: { label: string; value: number; max: number; color: string; testId?: string }) {
+  const pct = max > 0 ? Math.round((value / max) * 100) : 0;
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "6px 0" }}>
+      <span style={{ flex: "0 0 auto", minWidth: 0, fontSize: 13, color: "var(--color-text-secondary)" }}>{label}</span>
+      <span style={{ flex: 1, height: 8, borderRadius: 4, background: "var(--color-border-solid)", overflow: "hidden", minWidth: 60 }}>
+        <span style={{ display: "block", height: "100%", width: `${pct}%`, background: color, borderRadius: 4, transition: "width .4s ease" }} />
+      </span>
+      <strong data-testid={testId} style={{ flex: "0 0 auto", minWidth: 28, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{value}</strong>
+    </div>
+  );
+}
 
 /** `docs/DATA_DICTIONARY.md` is one two-column Markdown table plus a heading and notes; render just that, code spans as code. */
 function withCode(text: string) {
@@ -83,18 +122,29 @@ export function Phase2AdminPage() {
     <label key={k} className="check"><input type="checkbox" checked={Boolean(s?.[k])} onChange={(e) => void setSetting({ [k]: e.target.checked } as any)} data-testid={`set-${k}`} /> {label}</label>
   );
 
+  const maxTransition = dash ? Math.max(1, ...TRANSITIONS.map((k) => Number(dash.transition_counts[k] ?? 0))) : 1;
+  const maxIndependence = dash ? Math.max(1, ...INDEPENDENCE.map((k) => Number(dash.h1_independence_counts[k] ?? 0))) : 1;
+  const kappaClass = (k: any) => (k?.kappa == null ? "" : k.kappa >= 0.6 ? "kappa-good" : k.kappa >= 0.3 ? "kappa-fair" : "kappa-poor");
+
   return (
-    <div className="page" style={{ maxWidth: 860 }} data-testid="phase2-admin">
+    <div className="page-wide" data-testid="phase2-admin">
       <Link to={`/projects/${projectId}`} style={{ fontSize: 13, color: "var(--color-text-muted)", textDecoration: "none" }}>← {t("adm2.back")}</Link>
-      <h1 style={{ fontSize: 22 }}>{t("adm2.title")}</h1>
+      <h1 style={{ fontSize: 22, marginTop: 4 }}>{t("adm2.title")}</h1>
       {err && <div className="error-box" role="alert" data-testid="adm2-error">{err} <button className="btn sm" onClick={() => void load()}>{t("p2.retry")}</button></div>}
       {saved && <div className="notice-box" role="status">{t("adm2.saved")}</div>}
 
       {!state ? (!err && <div className="card skeleton" style={{ height: 200 }} data-testid="adm2-loading" />) : (<>
       <section className="card">
-        <h3>{t("adm2.status")}</h3>
-        <p data-testid="p2-status"><strong>{state?.open ? t("adm2.statusOpen") : t("adm2.statusClosed")}</strong>{state?.opened_at && <span className="muted"> · {t("adm2.openedAt", { when: new Date(state.opened_at).toLocaleString() })}</span>}</p>
-        <button className="btn primary" onClick={toggleOpen} disabled={confirmOpen || openBlocked} data-testid="toggle-open">{state?.open ? t("adm2.close") : t("adm2.open")}</button>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
+          <div>
+            <h3 style={{ marginBottom: 4 }}>{t("adm2.status")}</h3>
+            <p data-testid="p2-status" style={{ margin: 0 }}>
+              <span className={`badge ${state?.open ? "green" : "yellow"}`}>{state?.open ? t("adm2.statusOpen") : t("adm2.statusClosed")}</span>
+              {state?.opened_at && <span className="muted"> · {t("adm2.openedAt", { when: new Date(state.opened_at).toLocaleString() })}</span>}
+            </p>
+          </div>
+          <button className="btn primary" onClick={toggleOpen} disabled={confirmOpen || openBlocked} data-testid="toggle-open">{state?.open ? t("adm2.close") : t("adm2.open")}</button>
+        </div>
         {openBlocked && <p className="notice-box" role="status" data-testid="open-blocked">{t("adm2.openBlockedLive")}</p>}
         {confirmOpen && (
           <div className="notice-box" role="alertdialog" aria-label={t("adm2.openConfirmTitle")} data-testid="open-confirm">
@@ -105,32 +155,38 @@ export function Phase2AdminPage() {
             </div>
           </div>
         )}
-        <p className="muted">{t("adm2.openHint")}</p>
-        <label>{t("adm2.provider")}{" "}
-          <select value={s?.llm_provider ?? "live"} onChange={(e) => void setSetting({ llm_provider: e.target.value as "mock" | "live" })} data-testid="set-provider">
-            <option value="mock">{t("adm2.provider.mock")}</option>
-            <option value="live">{t("adm2.provider.live")}{liveConfigured === false ? ` — ${t("adm2.provider.liveMissing")}` : ""}</option>
-          </select>
-        </label>
+        <p className="muted" style={{ marginTop: 10 }}>{t("adm2.openHint")}</p>
+        <div className="form-row" style={{ marginTop: 10 }}>
+          <div className="form-group">
+            <label>{t("adm2.provider")}</label>
+            <select value={s?.llm_provider ?? "live"} onChange={(e) => void setSetting({ llm_provider: e.target.value as "mock" | "live" })} data-testid="set-provider">
+              <option value="mock">{t("adm2.provider.mock")}</option>
+              <option value="live">{t("adm2.provider.live")}{liveConfigured === false ? ` — ${t("adm2.provider.liveMissing")}` : ""}</option>
+            </select>
+          </div>
+          <div className="form-group">
+            <label>{t("adm2.contextScope")}</label>
+            <select value={s?.llm_context_scope ?? "document"} onChange={(e) => void setSetting({ llm_context_scope: e.target.value as "document" | "unit" })} data-testid="set-context-scope">
+              <option value="document">{t("adm2.contextScope.document")}</option>
+              <option value="unit">{t("adm2.contextScope.unit")}</option>
+            </select>
+          </div>
+        </div>
         {liveConfigured === false && (s?.llm_provider ?? "live") === "live" && (
           <p className="notice-box" role="status" data-testid="live-missing">{t("adm2.provider.liveMissingHint")}</p>
         )}
-        <label style={{ display: "block", marginTop: 8 }}>{t("adm2.contextScope")}{" "}
-          <select value={s?.llm_context_scope ?? "document"} onChange={(e) => void setSetting({ llm_context_scope: e.target.value as "document" | "unit" })} data-testid="set-context-scope">
-            <option value="document">{t("adm2.contextScope.document")}</option>
-            <option value="unit">{t("adm2.contextScope.unit")}</option>
-          </select>
-        </label>
         <p className="muted">{t("adm2.contextScopeHelp")}</p>
       </section>
 
       <section className="card">
         <h3>{t("adm2.settings")}</h3>
-        {renderToggle("show_ai_explanation", t("adm2.showExplanation"))}
-        {renderToggle("show_ai_self_confidence", t("adm2.showConfidence"))}
-        {renderToggle("collect_human_explanation", t("adm2.collectExplanation"))}
-        {renderToggle("collect_human_confidence", t("adm2.collectConfidence"))}
-        {renderToggle("require_explanation_on_override", t("adm2.requireExplanation"))}
+        <div className="grid-fields" style={{ marginTop: 4 }}>
+          {renderToggle("show_ai_explanation", t("adm2.showExplanation"))}
+          {renderToggle("show_ai_self_confidence", t("adm2.showConfidence"))}
+          {renderToggle("collect_human_explanation", t("adm2.collectExplanation"))}
+          {renderToggle("collect_human_confidence", t("adm2.collectConfidence"))}
+          {renderToggle("require_explanation_on_override", t("adm2.requireExplanation"))}
+        </div>
       </section>
 
       <section className="card">
@@ -145,29 +201,48 @@ export function Phase2AdminPage() {
       </>)}
 
       {dash && (
-        <section className="card" data-testid="dashboard">
-          <h3>{t("adm2.dashboard")}</h3>
-          <div className="stat-row">
-            <div><div className="stat">{dash.participants}</div>{t("adm2.dash.participants")}</div>
-            <div><div className="stat" data-testid="dash-h1">{dash.h1_total}</div>{t("adm2.dash.h1")}</div>
-            <div><div className="stat" data-testid="dash-h2">{dash.h2_total}</div>{t("adm2.dash.h2")}</div>
-            <div><div className="stat">{dash.h2_missing}</div>{t("adm2.dash.missing")}</div>
+        <section className="chart-card" data-testid="dashboard">
+          <div className="chart-header">
+            <span className="chart-title">{t("adm2.dashboard")}</span>
           </div>
-          <h4>{t("adm2.dash.interactions")}</h4>
-          <ul>
-            <li>{t("adm2.dash.accept")}: <strong data-testid="dash-accept">{dash.interaction_counts.accept}</strong></li>
-            <li>{t("adm2.dash.override")}: <strong data-testid="dash-override">{dash.interaction_counts.override}</strong></li>
-            <li>{t("adm2.dash.bulk")}: <strong data-testid="dash-bulk">{dash.interaction_counts.bulk_accept}</strong></li>
-          </ul>
-          <h4>{t("adm2.dash.transitions")}</h4>
-          <ul>{TRANSITIONS.map((k) => <li key={k}>{t(`adm2.dash.t.${k}`)}: <strong>{dash.transition_counts[k]}</strong></li>)}</ul>
-          <h4>{t("adm2.dash.independence")}</h4>
-          <ul>{INDEPENDENCE.map((k) => <li key={k}>{t(`adm2.dash.i.${k}`)}: <strong data-testid={`indep-${k}`}>{dash.h1_independence_counts[k]}</strong></li>)}</ul>
-          <p className="muted">{t("adm2.dash.kappaNote")}</p>
-          <ul>
-            <li>{t("adm2.dash.kappaH1", { k: kap(dash.h1_vs_ai), n: dash.h1_vs_ai.n })}</li>
-            <li>{t("adm2.dash.kappaH2", { k: kap(dash.h2_vs_ai), n: dash.h2_vs_ai.n })}</li>
-          </ul>
+
+          <div className="dashboard-grid">
+            <StatTile label={t("adm2.dash.participants")} value={dash.participants} />
+            <StatTile label={t("adm2.dash.h1")} value={dash.h1_total} valueTestId="dash-h1" accent="#6366f1" />
+            <StatTile label={t("adm2.dash.h2")} value={dash.h2_total} valueTestId="dash-h2" accent="#10b981" />
+            <StatTile label={t("adm2.dash.missing")} value={dash.h2_missing} accent={dash.h2_missing > 0 ? "#f59e0b" : undefined} />
+          </div>
+
+          <h4 style={{ marginTop: 20 }}>{t("adm2.dash.interactions")}</h4>
+          <div className="dashboard-grid">
+            <StatTile label={t("adm2.dash.accept")} value={dash.interaction_counts.accept} valueTestId="dash-accept" />
+            <StatTile label={t("adm2.dash.override")} value={dash.interaction_counts.override} valueTestId="dash-override" />
+            <StatTile label={t("adm2.dash.bulk")} value={dash.interaction_counts.bulk_accept} valueTestId="dash-bulk" />
+          </div>
+
+          <h4 style={{ marginTop: 20 }}>{t("adm2.dash.transitions")}</h4>
+          <div className="card" style={{ background: "var(--color-surface-hover)" }}>
+            {TRANSITIONS.map((k) => (
+              <BreakdownRow key={k} label={t(`adm2.dash.t.${k}`)} value={Number(dash.transition_counts[k] ?? 0)} max={maxTransition} color={TRANSITION_COLOR[k]} />
+            ))}
+          </div>
+
+          <h4 style={{ marginTop: 20 }}>{t("adm2.dash.independence")}</h4>
+          <div className="card" style={{ background: "var(--color-surface-hover)" }}>
+            {INDEPENDENCE.map((k) => (
+              <BreakdownRow key={k} label={t(`adm2.dash.i.${k}`)} value={Number(dash.h1_independence_counts[k] ?? 0)} max={maxIndependence} color={INDEPENDENCE_COLOR[k]} testId={`indep-${k}`} />
+            ))}
+          </div>
+
+          <p className="muted" style={{ marginTop: 20 }}>{t("adm2.dash.kappaNote")}</p>
+          <div className="dashboard-grid">
+            <div className="metric-card">
+              <div className={`metric-value ${kappaClass(dash.h1_vs_ai)}`} style={{ fontSize: 16 }}>{t("adm2.dash.kappaH1", { k: kap(dash.h1_vs_ai), n: dash.h1_vs_ai.n })}</div>
+            </div>
+            <div className="metric-card">
+              <div className={`metric-value ${kappaClass(dash.h2_vs_ai)}`} style={{ fontSize: 16 }}>{t("adm2.dash.kappaH2", { k: kap(dash.h2_vs_ai), n: dash.h2_vs_ai.n })}</div>
+            </div>
+          </div>
         </section>
       )}
 
@@ -178,14 +253,18 @@ export function Phase2AdminPage() {
           <summary>{t("adm2.export.columnsShow")}</summary>
           <div style={{ maxHeight: 420, overflowY: "auto" }}><DataDictionary md={dataDictionary} /></div>
         </details>
-        <label className="check"><input type="checkbox" checked={exp.includeText} onChange={(e) => { const v = e.target.checked; setExp((x) => ({ ...x, includeText: v })); }} /> {t("adm2.export.includeText")}</label>
-        <label className="check"><input type="checkbox" checked={exp.identify} onChange={(e) => { const v = e.target.checked; setExp((x) => ({ ...x, identify: v })); }} data-testid="export-identify" /> {t("adm2.export.identify")}</label>
-        {(["units", "proposals", "reannotations", "legacy"] as const).map((tb) => (
-          <div key={tb} className="export-row">
-            <span>{t(`adm2.export.${tb}`)}</span>
-            {(["csv", "jsonl", "json"] as const).map((f) => <button key={f} className="btn sm" onClick={() => void doExport(tb, f)} data-testid={`export-${tb}-${f}`}>{t("adm2.export.download")} {f.toUpperCase()}</button>)}
-          </div>
-        ))}
+        <div className="grid-fields" style={{ marginTop: 10 }}>
+          <label className="check"><input type="checkbox" checked={exp.includeText} onChange={(e) => { const v = e.target.checked; setExp((x) => ({ ...x, includeText: v })); }} /> {t("adm2.export.includeText")}</label>
+          <label className="check"><input type="checkbox" checked={exp.identify} onChange={(e) => { const v = e.target.checked; setExp((x) => ({ ...x, identify: v })); }} data-testid="export-identify" /> {t("adm2.export.identify")}</label>
+        </div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 10 }}>
+          {(["units", "proposals", "reannotations", "legacy"] as const).map((tb) => (
+            <div key={tb} className="export-row">
+              <span>{t(`adm2.export.${tb}`)}</span>
+              {(["csv", "jsonl", "json"] as const).map((f) => <button key={f} className="btn sm" onClick={() => void doExport(tb, f)} data-testid={`export-${tb}-${f}`}>{t("adm2.export.download")} {f.toUpperCase()}</button>)}
+            </div>
+          ))}
+        </div>
       </section>
 
       <EdAlPanel projectId={projectId} />
