@@ -36,12 +36,12 @@ function StatTile({ label, value, valueTestId, accent }: { label: string; value:
 function BreakdownRow({ label, value, max, color, testId }: { label: string; value: number; max: number; color: string; testId?: string }) {
   const pct = max > 0 ? Math.round((value / max) * 100) : 0;
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "6px 0" }}>
-      <span style={{ flex: "0 0 auto", minWidth: 0, fontSize: 13, color: "var(--color-text-secondary)" }}>{label}</span>
-      <span style={{ flex: 1, height: 8, borderRadius: 4, background: "var(--color-border-solid)", overflow: "hidden", minWidth: 60 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 70px 24px", alignItems: "center", gap: 10, padding: "6px 0" }}>
+      <span style={{ minWidth: 0, fontSize: 13, color: "var(--color-text-secondary)", overflowWrap: "anywhere" }}>{label}</span>
+      <span style={{ height: 8, borderRadius: 4, background: "var(--color-border-solid)", overflow: "hidden" }}>
         <span style={{ display: "block", height: "100%", width: `${pct}%`, background: color, borderRadius: 4, transition: "width .4s ease" }} />
       </span>
-      <strong data-testid={testId} style={{ flex: "0 0 auto", minWidth: 28, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{value}</strong>
+      <strong data-testid={testId} style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{value}</strong>
     </div>
   );
 }
@@ -156,21 +156,19 @@ export function Phase2AdminPage() {
           </div>
         )}
         <p className="muted" style={{ marginTop: 10 }}>{t("adm2.openHint")}</p>
-        <div className="form-row" style={{ marginTop: 10 }}>
-          <div className="form-group">
-            <label>{t("adm2.provider")}</label>
-            <select value={s?.llm_provider ?? "live"} onChange={(e) => void setSetting({ llm_provider: e.target.value as "mock" | "live" })} data-testid="set-provider">
+        <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 12 }}>
+          <label style={{ display: "block" }}>{t("adm2.provider")}<br />
+            <select value={s?.llm_provider ?? "live"} onChange={(e) => void setSetting({ llm_provider: e.target.value as "mock" | "live" })} data-testid="set-provider" style={{ marginTop: 4 }}>
               <option value="mock">{t("adm2.provider.mock")}</option>
               <option value="live">{t("adm2.provider.live")}{liveConfigured === false ? ` — ${t("adm2.provider.liveMissing")}` : ""}</option>
             </select>
-          </div>
-          <div className="form-group">
-            <label>{t("adm2.contextScope")}</label>
-            <select value={s?.llm_context_scope ?? "document"} onChange={(e) => void setSetting({ llm_context_scope: e.target.value as "document" | "unit" })} data-testid="set-context-scope">
+          </label>
+          <label style={{ display: "block" }}>{t("adm2.contextScope")}<br />
+            <select value={s?.llm_context_scope ?? "document"} onChange={(e) => void setSetting({ llm_context_scope: e.target.value as "document" | "unit" })} data-testid="set-context-scope" style={{ marginTop: 4 }}>
               <option value="document">{t("adm2.contextScope.document")}</option>
               <option value="unit">{t("adm2.contextScope.unit")}</option>
             </select>
-          </div>
+          </label>
         </div>
         {liveConfigured === false && (s?.llm_provider ?? "live") === "live" && (
           <p className="notice-box" role="status" data-testid="live-missing">{t("adm2.provider.liveMissingHint")}</p>
